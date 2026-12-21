@@ -1,0 +1,1421 @@
+--- a/audiobookplayer.lua
++++ b/audiobookplayer.lua
+@@ -843,7 +843,7 @@
+     local ButtonDialog = require("ui/widget/buttondialog")
+     local min_speed = self.tts_mode and 0.25 or 0.5
+     local max_speed = self.tts_mode and 2.0 or 3.0
+-    local presets = { 0.8, 1.0, 1.25, 1.5, 2.0 }
++    local presets = { 1.0, 1.25, 1.5, 1.75, 2.0 }
+     local player = self
+     local current = self.playback_speed or 1.0
+ 
+--- a/highlightmanager.lua
++++ b/highlightmanager.lua
+@@ -577,6 +577,24 @@
+      adjust x inward (for overshoot) or outward (for undershoot)
+ This typically converges in 2-4 CRe calls — fast enough for e-ink.
+ --]]
++-- A sentence extended past the page break may start with a word
++-- also present in the title. Prefer a contiguous visible prefix.
++local function visibleNarrationPrefix(sent, page)
++    local key = sent:match("^%S+%s+%S+%s+%S+")
++    if not key then return end
++    local pos = 1
++    while true do
++        local a = page:find(key, pos, true)
++        if not a then return end
++        local tail = page:sub(a):gsub("%s+$", "")
++        if (a == 1 or page:sub(a-1,a-1):match("%s"))
++                and #tail < #sent and sent:sub(1,#tail) == tail then
++            return a, a + #tail - 1
++        end
++        pos = a + 1
++    end
++end
++
+ function HighlightManager:_highlightSentenceRolling(sentence, parsed_data, doc, _retried, contiguous_only)
+     -- Clear any existing selection
+     pcall(function() doc:clearSelection() end)
+@@ -719,6 +737,16 @@
+         end
+     end
+ 
++    local visible_limit
++    if not vis_start and not contiguous_only and not sentence.fragment_id then
++        vis_start, vis_end = visibleNarrationPrefix(sent_text, built_text)
++        if vis_start then
++            matched_len = vis_end - vis_start + 1
++            visible_limit = matched_len
++            first_w, last_w = 1, #Utils.splitWords(built_text:sub(vis_start, vis_end))
++            dlog("hl-page-prefix", vis_start, vis_end, last_w)
++        end
++    end
+     if not vis_start and not contiguous_only then
+         local a, b
+         first_w, last_w, a, b = Utils.alignSentenceOnPage(sent_words, built_text)
+@@ -978,6 +1006,7 @@
+         -- cached line map, so highlightWord can locate each word's box
+         -- without new line-map work.
+         self._word_ctx = {
++            visible_limit = visible_limit,
+             vis_start = vis_start,
+             sent_text = sent_text,
+             built_text = built_text,
+@@ -1206,7 +1235,7 @@
+         return
+     end
+     local ctx = self._word_ctx
+-    if not ctx or not ctx.sent_text then return end
++    if not ctx or not ctx.sent_text or ctx.past_visible then return end
+     if not self:_boxesMatchCurrentView() then return end
+     local nw = Utils.normalizeForMatching(word.text)
+     if nw == "" then return end
+@@ -1215,6 +1244,11 @@
+     if not off then off = ctx.sent_text:find(nw, 1, true) end
+     if not off then return end
+     self._word_scan = off + #nw
++    if ctx.visible_limit and off + #nw - 1 > ctx.visible_limit then
++        self:clearWordHighlight()
++        ctx.past_visible = true
++        return
++    end
+     local c0 = ctx.vis_start + off - 1
+     local c1 = c0 + #nw
+     local boxes = self:_wordScreenBoxes(c0, c1)
+--- a/main.lua
++++ b/main.lua
+@@ -501,6 +501,12 @@
+ function Audiobook:onDispatcherRegisterActions()
+     local ok, Dispatcher = pcall(require, "dispatcher")
+     if not ok then return end
++    Dispatcher:registerAction("audiobook_toggle_embedded", {
++        category = "none",
++        event = "AudiobookToggleEmbedded",
++        title = _("Toggle embedded narration"),
++        reader = true,
++    })
+     Dispatcher:registerAction("audiobook_toggle", {
+         category = "none",
+         event = "AudiobookToggle",
+@@ -1861,7 +1867,9 @@
+ function Audiobook:_startMediaPlaybackForDocument(doc_path)
+     -- Try SMIL Media Overlays first
+     if self:_hasMediaOverlays() then
+-        self:_startSmilPlayback(doc_path, nil, true)
++        self._readaloud_browsing_away = false
++        pcall(function() self:_hideReturnToReadAloudButton() end)
++        self:_startSmilPlayback(doc_path, nil, false)
+         return
+     end
+ 
+@@ -2550,32 +2558,15 @@
+             if base and parser._chapter_titles then
+                 chapter_title = parser._chapter_titles[base]
+             end
+-            self:_saveAlignedPosition(doc_path, chosen_entry.audio_path, chosen_entry.start_time, chapter_title)
+-        else
+-            -- Map the current crengine DocFragment index through the spine to a
+-            -- content document, then to that document's first timing entry
+-            -- (scanning forward past front matter that has no narration).
+-            local cur_xp = self.ui and self.ui.document
+-                and self.ui.document:getXPointer()
+-            local frag_idx = cur_xp and tonumber(cur_xp:match("DocFragment%[(%d+)%]"))
+-            local spine = parser._spine_hrefs or {}
+-            if frag_idx and spine[frag_idx] then
+-                for si = frag_idx, #spine do
+-                    local base = spine[si]
+-                    for _, e in ipairs(timing_data) do
+-                        if e.audio_path and e.text_doc
+-                            and (e.text_doc:match("([^/]+)$") == base) then
+-                            start_file, start_time = e.audio_path, e.start_time
+-                            break
+-                        end
+-                    end
+-                    if start_file then break end
+-                end
++            if not opts.prepare_only then
++                self:_saveAlignedPosition(doc_path, chosen_entry.audio_path, chosen_entry.start_time, chapter_title)
+             end
+-            logger.warn("Audiobook: SMIL start-position cur_xp=", tostring(cur_xp),
+-                "frag_idx=", frag_idx, "#spine=", #spine,
+-                "start_file=", start_file and start_file:match("([^/]+)$") or "nil",
+-                "start_time=", start_time)
++        else
++            UIManager:show(InfoMessage:new{
++                text = _("No narration located on this page. Select a sentence and choose Play aligned audiobook from here."),
++                timeout = 5,
++            })
++            return
+         end
+ 
+         if not opts.prepare_only then
+@@ -2621,7 +2612,9 @@
+         end
+         -- Jump the book view straight to the chosen SMIL entry (by fragment),
+         -- not a page-by-page crawl and not a fragile start_time lookup.
+-        if started and self.media_sync.overlay_mode then
++        if started and opts.prepare_only then
++            self.media_sync:_refreshPlaybackTimeUi()
++        elseif started and self.media_sync.overlay_mode then
+             logger.warn("Audiobook: navigating view to entry",
+                 chosen_entry and chosen_entry.fragment_id, "t=", start_position)
+             local ok_nav, nav_err = pcall(function()
+@@ -2669,14 +2662,9 @@
+     end
+ 
+     if opts.prepare_only then
+-        -- Arming the pinned bar on book open: resume the saved mark silently
+-        -- (no prompt, no audio); Play continues from there.
+-        if allow_resume and not (start_entry and start_entry.audio_path) then
+-            local saved_pos = self:_getSavedAlignedPosition(doc_path)
+-            if saved_pos and saved_pos > 10 then
+-                start_entry = self:_resumeEntryFromSave(doc_path, timing_data, by_file)
+-            end
+-        end
++        -- Prepare the visible page silently. Play looks it up again after reflow.
++        local ok, entry = pcall(self._entryOnCurrentPage, self, parser, timing_data)
++        start_entry = ok and entry or nil
+         if not (start_entry and start_entry.audio_path) then
+             pcall(function() self.media_sync:pinOverlayChrome() end)
+             return
+@@ -4320,6 +4308,23 @@
+ end
+ 
+ -- Event handlers
++function Audiobook:onAudiobookToggleEmbedded()
++    if not self._init_ok or not self.media_sync then self:_showInitError(); return true end
++    local sync = self.media_sync
++    if sync.overlay_mode and sync:isPlaying() then
++        self:pauseReadAlong()
++    elseif sync.overlay_mode and sync:isPaused() then
++        self:resumeReadAlong()
++    elseif sync.state == "stopped" and self.ui and self.ui.document then
++        if self:_hasMediaOverlays() then
++            self:startMediaPlayback()
++        else
++            UIManager:show(InfoMessage:new{ text = _("Open an EPUB with embedded narration."), timeout = 3 })
++        end
++    end
++    return true
++end
++
+ function Audiobook:onAudiobookToggle()
+     if not self._init_ok then self:_showInitError(); return true end
+     -- When media playback is active (no document needed), toggle that
+--- a/mediaengine.lua
++++ b/mediaengine.lua
+@@ -2335,6 +2335,13 @@
+     local apad_s = apple and 1.5 or 1.0
+     -- adelay prepends silence inside the decoded stream; getPosition() subtracts it.
+     self._progress_adelay_s = adelay_ms / 1000
++    -- Capture the actual running rate. setSpeed changes the requested rate
++    -- before reading the previous pipeline's position for the next seek.
++    local nash_tempo = self._playback_speed or 1.0
++    self._kindle_stream_rate = nash_tempo
++    local chain = self:_persistentFilterChain()
++    local before_delay = chain ~= "" and (chain .. ",") or ""
++    logger.warn("Kindle narration speed", nash_tempo, "filters", chain)
+ 
+     -- :all=1 is required because the input may be stereo: without it adelay
+     -- would delay only channel 0 and -ac 1 would mix delayed left with
+@@ -2342,17 +2349,17 @@
+     local pipeline = string.format(
+         "%s -loglevel error -progress '%s' -nostats -ss %.3f -i '%s'"
+         .. " -f s16le -ar 22050 -ac 1"
+-        .. " -af adelay=%d:all=1%s,apad=pad_dur=%.1f - 2>/dev/null"
++        .. " -af %sadelay=%d:all=1,apad=pad_dur=%.1f - 2>/dev/null"
+         .. " | %s %s"
+         .. " ! '%s'"
+         .. " ! mixersink stream-type=Music sync=true",
+         ffmpeg:gsub("'", "'\\''"), progress_file:gsub("'", "'\\''"), seek,
+-        self.current_path:gsub("'", "'\\''"), adelay_ms, self:_volumeFilterPart(), apad_s,
++        self.current_path:gsub("'", "'\\''"), before_delay, adelay_ms, apad_s,
+         gst_cmd, fdsrc_args, raw_caps)
+     -- out_time is the PRODUCER side: it leads what the listener hears by the
+     -- whole downstream buffer -- OS pipe (~1.5 s when full) + gst/mixersink
+     -- ring (~0.9 s) + BT chain (~0.3 s) ~= 2.7 s.  AirPods buffer a bit more.
+-    self.position_latency_s = apple and 3.2 or 2.7
++    self.position_latency_s = (apple and 3.2 or 2.7) * nash_tempo
+     logger.warn("MediaEngine: system gst-launch (ffmpeg stream) gen=", gen,
+         "seek_offset=", seek, "progress=", progress_file,
+         "apple_airpods=", apple and "yes" or "no",
+@@ -3831,7 +3838,7 @@
+         local ot = self:_readLastOutTime()
+         if ot then
+             return (self._seek_offset or 0)
+-                + math.max(0, ot - (self._progress_adelay_s or 0))
++                + math.max(0, ot - (self._progress_adelay_s or 0)) * (self._kindle_stream_rate or 1.0)
+         end
+         -- No numeric out_time yet.  Hold at seek_offset during the brief
+         -- intro/startup (mirrors the iPad sitting on the first line until
+--- a/mediasync.lua
++++ b/mediasync.lua
+@@ -1391,8 +1391,21 @@
+     end
+ end
+ 
++-- Resolve the rendered page at the instant of pause/play, including synced jumps.
++local function narrationPage(sync)
++    local ui = sync.plugin and sync.plugin.ui
++    local doc = ui and ui.document
++    if not (sync.overlay_mode and doc) then return nil end
++    local ok, pg = pcall(function()
++        return doc:getPageFromXPointer(doc:getXPointer())
++    end)
++    if ok and type(pg) == "number" then return pg end
++    return ui.view and ui.view.state and ui.view.state.page
++end
++
+ function MediaSync:pause(auto)
+     if self.state ~= self.STATE.PLAYING then return end
++    self._paused_reader_page = narrationPage(self)
+     -- Snapshot position before flipping state so a later STOPPED→play restart
+     -- (or Android seek-restart) continues from here, not the original start.
+     -- Android only: the other backends compute position as elapsed play time
+@@ -1486,6 +1499,13 @@
+     end
+     self._user_paused = false
+     self._auto_paused_by_overlay = false
++    if not auto and self.overlay_mode and self._paused_reader_page then
++        local page = narrationPage(self)
++        if page and page ~= self._paused_reader_page then
++            self.plugin:startMediaPlayback()
++            return
++        end
++    end
+     -- Resume on the SMIL timeline pause mark (optionally rewound by the
+     -- configured auto-rewind-on-resume amount) before starting audio.
+     -- The _seek_offset/_paused_position writes are Android only for the same
+@@ -1506,7 +1526,7 @@
+     -- Auto-resume (a menu or the dictionary closing) must not jump the
+     -- audio back: only a user resume rewinds.  The setting would otherwise
+     -- turn every dictionary lookup into a seek.
+-    local rewind = (not auto) and self:getAutoRewindSeconds() or 0
++    local rewind = (not auto and not self.overlay_mode) and self:getAutoRewindSeconds() or 0
+     if rewind > 0 and self.media_engine then
+         if self.overlay_mode and resume_pos < rewind then
+             local ch_pos, ch_dur = self:_overlayChapterProgress(resume_pos)
+@@ -3021,6 +3041,8 @@
+                 self:pause()
+             elseif self.state == self.STATE.PAUSED then
+                 self:resume()
++            elseif self.overlay_mode and self.state == self.STATE.STOPPED and self.plugin then
++                self.plugin:startMediaPlayback()
+             elseif self.media_engine and self.media_engine.current_path then
+                 -- After a hard stop / botched track advance the bar can stay
+                 -- visible while state is STOPPED — play must restart audio.
+--- a/piperqueue.lua
++++ b/piperqueue.lua
+@@ -87,6 +87,36 @@
+ 
+ -- ── PiperQueue class ─────────────────────────────────────────────────
+ 
++-- Heart Nano has no native rate control. Finish time-stretching before
++-- the queue measures the WAV, estimates word times or splits a batch.
++local function heartTempo(engine, pathExpr)
++    if engine.backend ~= engine.BACKENDS.SANOTTS
++        or (engine.sanotts_voice_cfg or {}).engine ~= "nano" then return "" end
++    local rate = math.max(0.25, math.min(2, tonumber(engine.rate) or 1))
++    local filter = rate < 0.5 and "atempo=0.5,atempo=" .. tostring(rate * 2)
++        or "atempo=" .. tostring(rate)
++    -- Two small cuts keep the low mids intact without boosting peaks.
++    local eq = "treble=f=1200:t=q:w=0.707:g=-8,treble=f=3900:t=q:w=0.707:g=-3"
++    local tempo = math.abs(rate-1) < 0.001 and "anull" or filter
++    filter = tempo == "anull" and eq or (tempo .. "," .. eq)
++    local bin = (engine.plugin_dir or "/mnt/us/koreader/plugins/audiobook.koplugin") .. "/bin/ffmpeg"
++    local file = io.open(bin, "rb")
++    if file then file:close() else bin = bin .. ".bin" end
++    return string.format([=[(
++  src=%s
++  tmp="$src.tempo.$$.wav"
++  render() {
++    "%s" -nostdin -hide_banner -loglevel error -y -i "$src" -af "$1" -ar 24000 -ac 1 -c:a pcm_s16le -map_metadata -1 -fflags +bitexact -flags:a +bitexact "$tmp"
++  }
++  if { render "%s" || render "%s"; } &&
++     [ -s "$tmp" ] && [ -f "$src" ] && mv -f "$tmp" "$src"; then :
++  else
++    rm -f "$tmp"
++    echo "Heart Nano processing failed, keeping original WAV" >&2
++  fi
++)]=], pathExpr, bin, filter, tempo)
++end
++
+ local PiperQueue = {}
+ 
+ --[[--
+@@ -342,6 +372,121 @@
+                                   (the benchmark measures every engine)
+ @return string
+ --]]
++-- Heart Nano v2. Verify the server and its speech path once per session.
++local nanoChecked, nanoAlerted = {}, false
++local function quote(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
++local function bytes(path)
++    local f=io.open(path,"rb")
++    if not f then return end
++    local n=f:seek("end")
++    f:close()
++    return n
++end
++local function valid(path)
++    if bytes(path)~=4892155 then return false end
++    local f=io.open(path,"rb")
++    f:seek("set",4890624)
++    local ok=f:read(32)=="\240\079\045\233\036\208\077\226\000\080\160\225\180\002\159\229\001\064\160\225\002\128\160\225\000\000\144\229\000\000\080\227"
++    f:close()
++    return ok
++end
++-- Recover a missing companion from the matching 0.6.25 server only.
++local function crc32(s)
++    local bit=require("bit")
++    local tab={}
++    for i=0,255 do
++        local x=i
++        for j=1,8 do
++            x=bit.bxor(bit.rshift(x,1),bit.band(x,1)==1 and 0xedb88320 or 0)
++        end
++        tab[i]=x
++    end
++    local x=-1
++    for i=1,#s do x=bit.bxor(bit.rshift(x,8),tab[bit.band(bit.bxor(x,s:byte(i)),255)]) end
++    return bit.bnot(x)
++end
++local function recover(base,path)
++    if bytes(base)~=4887736 or bytes(path) then return false end
++    local f=io.open(base,"rb")
++    if not f then return false end
++    local s=f:read("*a");f:close()
++    if not s or crc32(s)~=-373896584 then return false end
++    local tmp=path..".partial"
++    local out=io.open(tmp,"wb")
++    if not out then return false end
++    local pos=1
++    for _,part in ipairs({{52,"\001\000\000\000\000\000\000\000\000\000\001\000\000\000\001\000\140\221\073\000\140\221\073\000\005\000\000\000\000\016\000\000\001\000\000\000\216\234\073\000\216\234\074\000\216\234\074\000\060\023\000\000\040\022\003\001\006\000\000\000\000\016\000\000\001\000\000\000\000\160\074\000\000\032\078\001\000\032\078\001\251\005\000\000\251\005\000\000\005\000\000\000\000\016\000\000"},{5276,"\000\240\032\227"},{5340,"\001\080\160\225\001\000\160\225\004\016\070\224\127\067\083\235\005\016\160\225\000\080\160\225\090\172\075\226\056\160\074\226\000\240\032\227\000\240\032\227\000\240\032\227\000\240\032\227\000\240\032\227\000\240\032\227"},{5440,"\174\066\083\235"},{234676,"\045\045\105\112\097\061\051\000"}}) do
++        out:write(s:sub(pos,part[1]),part[2])
++        pos=part[1]+#part[2]+1
++    end
++    out:write(s:sub(pos),string.rep("\0",2888),"\240\079\045\233\036\208\077\226\000\080\160\225\180\002\159\229\001\064\160\225\002\128\160\225\000\000\144\229\000\000\080\227\156\018\159\021\000\016\145\021\000\000\081\019\009\000\000\026\176\018\159\229\002\000\160\227\033\032\160\227\221\130\173\235\005\000\160\225\004\016\160\225\008\032\160\225\130\064\173\235\036\208\141\226\240\143\189\232\108\034\159\229\005\048\160\225\039\200\172\235\000\000\080\227\240\255\255\010\092\034\159\229\001\016\160\227\100\146\159\229\000\176\160\227\000\112\160\225\008\080\141\229\242\032\210\225\012\032\141\229\024\032\141\226\003\032\130\227\000\016\132\229\000\032\141\229\004\000\141\229\001\000\081\227\000\000\160\227\001\000\000\195\020\016\141\229\000\016\215\229\000\000\081\227\111\000\000\010\032\000\081\227\002\000\000\138\001\112\135\226\000\176\160\225\247\255\255\234\004\160\160\225\000\064\160\227\028\064\141\229\024\064\141\229\032\064\141\229\016\128\141\229\019\014\084\227\017\000\000\010\220\001\159\229\004\080\144\231\005\000\160\225\245\118\173\235\000\096\160\225\007\000\160\225\005\016\160\225\006\032\160\225\023\119\173\235\008\064\132\226\000\000\080\227\241\255\255\026\172\001\159\229\006\112\135\224\004\000\128\224\010\064\160\225\004\128\016\229\074\000\000\234\000\000\215\229\128\000\000\235\010\064\160\225\000\000\080\227\088\000\000\010\000\096\160\225\007\000\160\225\223\118\173\235\006\000\080\225\083\000\000\058\112\017\159\229\006\000\135\224\002\032\160\227\000\119\173\235\024\128\141\226\000\000\080\227\004\000\000\010\008\000\160\225\007\016\160\225\006\032\160\225\107\116\173\235\008\000\000\234\068\017\159\229\008\000\160\225\003\032\160\227\102\116\173\235\000\000\157\229\007\016\160\225\006\032\160\225\098\116\173\235\002\112\135\226\006\112\135\224\041\000\000\234\096\000\000\235\000\160\160\225\002\080\160\227\126\000\085\227\035\000\000\010\133\096\153\231\000\000\086\227\009\000\000\010\008\000\160\225\006\016\160\225\010\032\160\225\225\118\173\235\000\000\080\227\003\000\000\026\006\000\160\225\182\118\173\235\010\000\080\225\001\000\000\010\002\080\133\226\238\255\255\234\188\000\159\229\005\000\128\224\240\000\208\225\000\000\080\227\015\000\000\074\020\016\157\229\016\048\157\229\001\016\129\226\011\032\129\224\003\000\082\225\029\000\000\170\000\000\091\227\000\176\160\227\001\032\160\001\020\016\157\005\020\032\157\021\012\048\157\021\002\049\132\023\002\032\130\018\001\001\132\231\020\032\141\229\010\128\136\224\000\000\216\229\000\000\080\227\210\255\255\026\016\128\157\229\020\016\157\229\136\255\255\234\004\000\157\229\135\082\173\235\020\096\157\229\008\080\157\229\002\000\086\227\102\255\255\186\072\016\159\229\002\000\160\227\028\032\160\227\006\001\132\231\067\130\173\235\001\000\134\226\103\255\255\234\004\000\157\229\122\082\173\235\016\128\157\229\008\080\157\229\090\255\255\234\076\002\075\000\072\002\075\000\101\037\078\001\192\038\051\000\204\035\078\001\135\037\078\001\156\037\078\001\048\253\074\000\140\035\078\001\169\035\078\001\127\000\081\227\017\000\000\186\126\016\160\227\000\000\081\227\004\000\000\010\001\032\208\231\032\000\082\227\011\000\000\010\001\016\065\226\248\255\255\234\126\016\160\227\002\000\081\227\005\000\000\058\001\032\128\224\208\032\210\225\065\000\114\227\002\000\000\202\001\016\065\226\247\255\255\234\001\016\160\227\001\000\160\225\030\255\047\225\001\016\160\227\112\032\175\230\001\000\114\227\011\000\000\202\224\032\000\226\002\016\160\227\192\000\082\227\007\000\000\010\240\032\000\226\003\016\160\227\224\000\082\227\003\000\000\010\248\000\000\226\000\016\160\227\240\000\080\227\004\016\000\003\001\000\160\225\030\255\047\225\072\101\097\114\116\078\097\110\111\058\032\101\083\112\101\097\107\032\099\111\110\118\101\114\116\101\100\010\000\072\101\097\114\116\078\097\110\111\058\032\114\101\116\114\121\032\119\105\116\104\032\100\105\099\116\105\111\110\097\114\121\010\000\000\220\037\078\001\228\037\078\001\107\037\078\001\228\037\078\001\041\037\078\001\235\037\078\001\048\037\078\001\183\037\078\001\055\037\078\001\117\037\078\001\207\037\078\001\113\037\078\001\163\037\078\001\069\037\078\001\120\037\078\001\152\037\078\001\072\037\078\001\202\037\078\001\237\037\078\001\235\037\078\001\170\037\078\001\183\037\078\001\174\037\078\001\117\037\078\001\004\037\078\001\113\037\078\001\128\037\078\001\069\037\078\001\079\037\078\001\152\037\078\001\028\037\078\001\154\037\078\001\188\037\078\001\154\037\078\001\143\037\078\001\062\037\078\001\084\037\078\001\010\037\078\001\066\037\078\001\113\037\078\001\160\037\078\001\068\037\078\001\035\037\078\001\023\037\078\001\192\037\078\001\199\037\078\001\147\037\078\001\089\037\078\001\140\037\078\001\089\037\078\001\185\037\078\001\214\037\078\001\038\037\078\001\115\037\078\001\217\037\078\001\068\037\078\001\091\037\078\001\194\037\078\001\014\037\078\001\194\037\078\001\178\037\078\001\019\037\078\001\098\037\078\001\068\037\078\001\138\037\078\001\149\037\078\001\132\037\078\001\008\037\078\001\248\037\078\001\241\037\078\001\231\037\078\001\068\037\078\001\243\037\078\001\243\037\078\001\246\037\078\001\243\037\078\001\000\000\000\000\000\000\000\000\101\201\170\000\084\000\106\201\153\000\201\156\203\144\000\105\201\153\000\201\153\201\185\000\111\226\128\141\202\138\000\201\154\000\201\172\000\097\226\128\141\201\170\000\097\226\128\141\202\138\000\100\226\128\141\202\146\000\106\201\148\000\101\000\000\202\167\000\201\153\226\128\141\108\000\201\148\201\170\000\202\178\201\153\000\107\000\201\156\203\144\201\185\000\203\144\000\101\110\045\117\115\000\202\148\110\204\169\000\065\000\108\000\202\164\000\201\148\226\128\141\201\170\000\116\202\131\000\201\190\000\204\169\000\111\000\195\167\000\202\178\111\000\120\000\201\148\000\089\000\079\000\225\181\138\000\202\178\000\116\226\128\141\202\131\000\097\202\138\000\100\202\146\000\201\170\201\153\000\087\000\201\144\000\111\202\138\000\114\000\201\156\201\185\000\201\185\000\225\181\138\108\000\101\226\128\141\201\170\000\201\153\000\204\131\000\202\148\203\140\110\204\169\000\116\110\000\226\128\141\000\073\000\097\201\170\000\116\000\201\161\000\103\000\202\148\000")
++    out:close()
++    if not valid(tmp) then os.remove(tmp);return false end
++    return os.rename(tmp,path)
++end
++
++local function status(msg)
++    logger.warn("Heart Nano v2",msg)
++    dlog("heart-v2",msg)
++    local f=io.open(_utils_dir.."HeartNano-status.txt","w")
++    if f then f:write(msg,"\n");f:close() end
++end
++local function heartCommand(engine,bin,data,loader)
++    local base=engine.sanotts_server
++    local path=_utils_dir.."heartnano.bin"
++    local key=base.."|"..engine.sanotts_voice_dir
++    if nanoChecked[key] and valid(path) then return nanoChecked[key] end
++    local reason="heartnano.bin missing or incomplete"
++    if not bytes(path) then pcall(recover,base,path) end
++    if valid(path) then
++        local test=os.tmpname()
++        local inputs={"A scientist measured 42 samples in 2026.","Zelvorian","Natalie","Epstein"}
++        local cmd=(_cpu_cores > 1 and "SNT_THREADS=2 " or "")..quote(path).." --model "..quote(engine.sanotts_voice_dir).." --engine nano --rate 24000 --espeak-data "..quote(data).." --espeak-bin "
++        local choices={{bin,loader,"bundled"}}
++        for _,suffix in ipairs({"",".bin"}) do
++            local alt=_utils_dir.."espeak-ng-legacy/bin/espeak-ng"..suffix
++            if bytes(alt) then table.insert(choices,{alt,"","static"}) end
++        end
++        local f=io.open(test,"w")
++        if f then
++            for i,s in ipairs(inputs) do
++                f:write(string.format('{"text":"%s","output_file":"%s%d.wav"}\n',s,test,i))
++            end
++            f:close()
++            os.execute("chmod +x "..quote(path).." 2>/dev/null")
++            for _,v in ipairs(choices) do
++                local run=cmd..quote(v[1])..v[2]
++                os.execute(run.." <"..quote(test).." > /dev/null 2>"..quote(test..".log"))
++                local log=io.open(test..".log","r")
++                local text=log and log:read("*a") or ""
++                if log then log:close() end
++                local _,count=text:gsub("HeartNano: eSpeak converted","")
++                local passed=count==#inputs
++                for i=1,#inputs do
++                    local wav=test..i..".wav"
++                    if (bytes(wav) or 0)<2048 then passed=false end
++                    os.remove(wav);os.remove(wav..".timing")
++                end
++                if passed then
++                    nanoChecked[key]=run
++                    status("PASS: "..v[3].." eSpeak; "..count.." test clips generated.")
++                    break
++                end
++                reason="Speech test failed ("..v[3]..", "..count.." conversions). "..text:sub(-350)
++            end
++            os.remove(test);os.remove(test..".log")
++        else reason="Unable to create speech test in temporary storage" end
++    end
++    if nanoChecked[key] then return nanoChecked[key] end
++    status("FAIL: "..reason)
++    if not nanoAlerted then
++        nanoAlerted=true
++        UIManager:show(require("ui/widget/infomessage"):new{
++            text="Heart Nano pronunciation check failed. Using original dictionary. Words may be skipped. See HeartNano-status.txt.",timeout=8})
++    end
++    return (_cpu_cores > 1 and "SNT_THREADS=2 " or "")..quote(base).." --model "..quote(engine.sanotts_voice_dir).." --engine nano --rate 24000"
++end
++
+ function PiperQueue:buildBaseCommand(forced_backend)
+     local engine = self.engine
+     -- forced_backend lets the benchmark build one engine's command while a
+@@ -408,6 +553,9 @@
+         local voice_name = engine.sanotts_voice_name or "amy"
+         local vcfg = engine.sanotts_voice_cfg or {}
+         local vengine = vcfg.engine or (voice_name == "kristin" and "int8" or "pq8")
++        if vengine == "nano" then
++            return heartCommand(engine,espeak_bin,espeak_data,loader_flag)
++        end
+         local engine_args
+         -- The rate slider maps to the length scale for every sanoTTS engine
+         -- that has a duration path: pq8 and f32 take it per call, and the int8
+@@ -551,6 +699,8 @@
+         cmd = string.format('%s --output_file "%s" < "%s" 2>&1',
+             base, audio_file, text_file)
+     end
++    local tempo = heartTempo(engine, '"' .. audio_file .. '"')
++    if tempo ~= "" then cmd = cmd .. " && " .. tempo end
+     return cmd, text_file
+ end
+ 
+@@ -653,7 +803,7 @@
+ 
+     -- Kill ALL existing piper processes before launching (the list spans
+     -- every backend's server binary; engine switches pass through here).
+-    os.execute("killall -9 piper snt_server snt_jp_server 2>/dev/null")
++    os.execute("killall -9 piper heartnano.bin snt_server snt_jp_server 2>/dev/null")
+     -- Also kill orphan server shell wrappers from a previous crash.
+     -- These are /bin/sh processes not caught by killall piper.
+     for i = 1, math.max(SERVER_COUNT, pool) do
+@@ -715,6 +865,7 @@
+ } | while IFS= read -r wav_path; do
+   wav_path=$(echo "$wav_path" | tr -d '\r\n')
+   if [ -n "$wav_path" ]; then
++    %s
+     echo "0" > "${wav_path}.done"
+   fi
+ done &
+@@ -734,7 +885,7 @@
+ wait $PIPE_PID 2>/dev/null
+ exec 3>&-
+ rm -f "$FIFO" "${FIFO}.pid" "${FIFO}.piper_pid"
+-]=], fifo, log_file, base_cmd)
++]=], fifo, log_file, base_cmd, heartTempo(self.engine, '"$wav_path"'))
+ 
+         local sf = io.open(script_path, "w")
+         if sf then
+@@ -828,6 +979,7 @@
+ Stop persistent Piper servers.
+ --]]
+ function PiperQueue:stopServers()
++    self._heartTiming, self._heartDelivered = nil, nil
+     -- No early return: even if we think servers aren't running, there may
+     -- be orphan processes from a previous crash.  Always kill by PID file
+     -- and killall to be safe.  Sweep the larger legacy pool so slots from a
+@@ -855,7 +1007,7 @@
+         os.execute(string.format('rm -f "%s" "%s.pid" "%s.piper_pid" "%s.sh" "%s.log"',
+             fifo, fifo, fifo, fifo, fifo))
+     end
+-    os.execute("killall -9 piper snt_server snt_jp_server 2>/dev/null")
++    os.execute("killall -9 piper heartnano.bin snt_server snt_jp_server 2>/dev/null")
+     -- Kill wrapper shells that may be orphaned (reparented to init)
+     os.execute("pkill -9 -f 'piper_server_.*\\.sh' 2>/dev/null")
+     self._servers = {}
+@@ -1198,6 +1350,60 @@
+     self._abandoned = flag and true or nil
+ end
+ 
++-- Heart Nano produces mono 24 kHz signed 16-bit PCM.
++local function heartPCM(path)
++    if not path then return end
++    local f=io.open(path,"rb")
++    if not f then return end
++    local size=f:seek("end")
++    f:seek("set",0)
++    local h=f:read(44)
++    if not h or #h~=44 or h:sub(1,4)~="RIFF" or h:sub(9,16)~="WAVEfmt "
++        or h:sub(21,28)~=string.char(1,0,1,0,192,93,0,0)
++        or h:sub(35,40)~=string.char(16,0).."data" or size>2400044 or size<=44
++        or size%2~=0 then f:close();return end
++    local a,b,c,d=h:byte(41,44)
++    if a+256*b+65536*c+16777216*d~=size-44 then f:close();return end
++    local pcm=f:read("*a");f:close()
++    if pcm and #pcm==size-44 then return h,pcm end
++end
++local function heartWrite(path,h,data)
++    local function le(n)
++        return string.char(n%256,math.floor(n/256)%256,math.floor(n/65536)%256,math.floor(n/16777216)%256)
++    end
++    local tmp=path..".smooth"
++    local f=io.open(tmp,"wb")
++    if not f then return false end
++    local ok=f:write("RIFF",le(36+#data),h:sub(9,40),le(#data),data)
++    if f:close() and ok and os.rename(tmp,path) then return true end
++    os.remove(tmp);return false
++end
++function PiperQueue:heartJoin(path,other)
++    if path==other then return false end
++    local h,a=heartPCM(path)
++    local k,b=heartPCM(other)
++    if not h or not k or h:sub(9,40)~=k:sub(9,40) then return false end
++    return heartWrite(path,h,a..b)
++end
++local function heartTrimAudio(engine,path)
++    if engine.backend~=engine.BACKENDS.SANOTTS or (engine.sanotts_voice_cfg or {}).engine~="nano" then return end
++    local h,data=heartPCM(path)
++    if not h then return end
++    local function edge(i,step,keep)
++        local n=0
++        while i>=1 and i<#data and n<14400 do
++            local lo,hi=data:byte(i,i+1)
++            local v=lo+256*hi
++            if v>80 and v<65456 then break end
++            n=n+1;i=i+step
++        end
++        if n>=14400 or n*4>=#data or n-keep<360 then return 0 end
++        return (n-keep)*2
++    end
++    local lead,tail=edge(1,2,288),edge(#data-1,-2,528)
++    if lead+tail>0 then heartWrite(path,h,data:sub(lead+1,#data-tail)) end
++end
++
+ function PiperQueue:enqueue(text)
+     if self._abandoned then return end
+     if not text or text == "" then return end
+@@ -1312,6 +1518,14 @@
+             local pq = self
+             local poll_count = 0
+             local max_polls = 900  -- 180s
++            local heart = engine.backend == engine.BACKENDS.SANOTTS and
++                (engine.sanotts_voice_cfg or {}).engine == "nano"
++            local sent = heart and UIManager:getTime()
++            if heart and (self._heartRate ~= engine.rate or not self._heartTiming) then
++                self._heartTiming, self._heartRate = true, engine.rate
++                self._rtf_samples, self._rtf_total_samples = {}, 0
++                self._heartDelivered = nil
++            end
+             local function pollDone()
+                 if not pq._queue[primary_text] then
+                     os.remove(combined_audio_file)
+@@ -1339,10 +1553,19 @@
+                     end
+ 
+                     local synth_ms = poll_count * 200
++                    if heart then
++                        -- One FIFO. Only charge the part of this wait after
++                        -- the previous completion; exclude idle intervals.
++                        local now = UIManager:getTime()
++                        local start = math.max(sent, pq._heartDelivered or sent)
++                        synth_ms = math.max(1, time.to_ms(now - start))
++                        pq._heartDelivered = now
++                    end
+                     logger.warn("PiperQueue: BATCH READY in", synth_ms, "ms:",
+                         #batch_texts, "sentences, size:", total_size)
+ 
+                     -- Track the realtime factor for slow-device auto-degrade
++                    if #batch_texts==1 then heartTrimAudio(engine,combined_audio_file) end
+                     local audio_ms = WavUtils.getDurationMs(combined_audio_file)
+                     self:_recordRtfSample(synth_ms, audio_ms, #batch_texts)
+ 
+@@ -1433,7 +1656,8 @@
+                             for i, t in ipairs(batch_texts) do
+                                 local e = pq._queue[t]
+                                 if e then
+-                                    WavUtils.applyFade(e.file, 15)
++                                    heartTrimAudio(engine,e.file)
++                    WavUtils.applyFade(e.file, 15)
+                                     local real = plan and pq:_buildSentenceTiming(
+                                         side, plan[i].first, plan[i].last,
+                                         plan[i].seg_start, plan[i].seg_end, t)
+@@ -1534,6 +1758,7 @@
+                 if size and size > 0 then
+                     -- The per-process fallback runs the same server, so the
+                     -- sidecar can be there too.
++                    heartTrimAudio(engine,audio_file)
+                     local sc = audio_file .. ".timing"
+                     local sside = pq:_parseTimingSidecar(sc)
+                     local real = sside and pq:_buildSentenceTiming(
+@@ -1602,7 +1827,8 @@
+         af:close()
+         local size = engine:getFileSize(entry.file)
+         if size and size > 0 then
+-            local sc = entry.file .. ".timing"
++            heartTrimAudio(engine,entry.file)
++                    local sc = entry.file .. ".timing"
+             local sside = self:_parseTimingSidecar(sc)
+             local real = sside and self:_buildSentenceTiming(
+                 sside, 1, #sside.clauses, 0, sside.total, text)
+@@ -1733,6 +1959,7 @@
+     self._rtf_samples = self._rtf_samples or {}
+     table.insert(self._rtf_samples, {
+         rtf = synth_ms / audio_ms,
++        delivered_ms = audio_ms, elapsed_ms = synth_ms,
+         synth_ms = synth_ms,
+         n = n_sentences or 1,
+     })
+@@ -1754,6 +1981,14 @@
+     if (self._rtf_total_samples or 0) < 3 then return nil end
+     local s = self._rtf_samples
+     if not s or #s == 0 then return nil end
++    if self._heartTiming then
++        local elapsed, delivered = 0, 0
++        for _,v in ipairs(s) do
++            elapsed = elapsed + v.elapsed_ms
++            delivered = delivered + v.delivered_ms
++        end
++        if delivered > 0 then return elapsed / delivered end
++    end
+     local sum, n = 0, 0
+     for i = math.max(1, #s - 2), #s do
+         sum = sum + s[i].rtf
+@@ -1838,7 +2073,7 @@
+         -- output pipe is consumed.  No action needed.
+         logger.dbg("PiperQueue: Servers active, skipping killall")
+     else
+-        os.execute("killall -9 piper snt_server 2>/dev/null")
++        os.execute("killall -9 piper heartnano.bin snt_server 2>/dev/null")
+         -- Also kill server wrapper shells that might be orphaned
+         os.execute("pkill -9 -f 'piper_server_.*\\.sh' 2>/dev/null")
+         logger.dbg("PiperQueue: Killed all piper processes + wrapper shells")
+--- a/synccontroller.lua
++++ b/synccontroller.lua
+@@ -303,6 +303,33 @@
+     return 0, #b
+ end
+ 
++local function heartLookahead(c)
++    local e = c.tts_engine
++    return e and e.backend == e.BACKENDS.SANOTTS
++        and (e.sanotts_voice_cfg or {}).engine == "nano"
++        and not c._piper_abandoned
++end
++
++-- Only at an automatic page boundary. Never remove an arbitrary
++-- occurrence further into a sentence or mutate the document itself.
++local function heartTrim(c, parsed, last)
++    local first = parsed and parsed.sentences and parsed.sentences[1]
++    if not first or not last or not last._heartContinues then return 0 end
++    local t = Utils.ws(first.text or "")
++    if not last._nextWord then return 0 end
++    local firstWord=t:match("^%S+") or ""
++    if last._splitPrefix and firstWord==last._nextWord then
++        first.text=last._splitPrefix..t
++    elseif firstWord~=last._nextWord and firstWord~=last._deferred then
++        -- A different live capture must not lose a deferred word.
++        first.text=last._deferred.." "..t
++    else
++        return 1
++    end
++    _rebuildSentenceWords(c.text_parser,first)
++    return 1
++end
++
+ --- Drop or trim the wrap tail already spoken at the end of the previous page.
+ --- Only sentence 1 is touched (never the rest of the new page).
+ --- @param consume boolean  when true (default), clear the carry afterwards
+@@ -345,6 +372,9 @@
+         or (#remain >= 8 and spoken:sub(-#remain) == remain)
+         or (overlap >= 12 and spoken:sub(-overlap) == t:sub(1, overlap))
+     )) or w_overlap >= 2
++    if self._nano_tail == remain and spoken and overlap == #remain
++        and spoken:sub(-#remain) == remain then uttered = true end
++    if consume ~= false then self._nano_tail = nil end
+     if not uttered and overlap < 12 then
+         dlog("page-skip-carry-keep")
+         return 0
+@@ -464,6 +494,30 @@
+     if not Utils.shouldCarryPageBoundary(last.text, first.text) then
+         return
+     end
++    -- Heart Nano: finish the visible fragment before advancing.
++    local engine = self.tts_engine
++    if engine and engine.BACKENDS and engine.backend == engine.BACKENDS.SANOTTS
++        and (engine.sanotts_voice_cfg or {}).engine == "nano"
++        and not Utils.hasCJKScript(last.text) and not Utils.hasCJKScript(first.text) then
++        last._heartContinues = true
++        local before,tail=Utils.ws(last.text):match("^(.+)%s+(%S+)$")
++        local word,rest=Utils.ws(first.text):match("^(%S+)%s*(.*)$")
++        if not before or not word or Utils.ws(next_text)==Utils.ws(parsed.text or "") then return end
++        local prefix=tail:match("^(.+)%-$") or tail:match("^(.+)\194\173$")
++        if prefix and word:match("^%l") then
++            last._splitPrefix=prefix
++            last._deferred=prefix..word
++        elseif tail==word and word:match("^[%a'-]+$") then
++            local w=word:lower()
++            if w=="had" or w=="that" or w=="very" or w=="so" or w=="is"
++                or rest:match("^%S+")==word then return end
++            last._deferred=word
++        else return end
++        last._nextWord=word
++        last.text=before
++        _rebuildSentenceWords(self.text_parser,last)
++        return
++    end
+     local cont = first.text
+     local joiner = " "
+     if Utils.hasCJKScript(last.text) or Utils.hasCJKScript(cont) then
+@@ -675,8 +729,13 @@
+     local skipped_spoken = 0
+     if self.parsed_data then
+         if not keep_text then
+-            skipped_carry = self:_skipCarriedPrefix(self.parsed_data, true)
+-            skipped_spoken = self:_skipAlreadySpoken(self.parsed_data)
++            local trimmed = heartLookahead(self) and heartTrim(self,self.parsed_data,self._heartPrevious)
++            if trimmed == 1 then
++                self._tts_carry_skip, self._nano_tail = nil, nil
++            else
++                skipped_carry = self:_skipCarriedPrefix(self.parsed_data, true)
++                skipped_spoken = self:_skipAlreadySpoken(self.parsed_data)
++            end
+         end
+         self:_extendIncompleteLastSentence(self.parsed_data)
+     end
+@@ -712,6 +771,7 @@
+         return
+     end
+ 
++    self._heartPrevious, self._heartCompleted = nil, nil
+     self._empty_skip_advances = 0
+     self.total_sentences = #self.parsed_data.sentences
+     self.reading_sentence_idx = 0
+@@ -1070,7 +1130,7 @@
+ 
+                 -- Keep waiting for more buffer to accumulate
+                 if poll_count < max_polls then
+-                    UIManager:scheduleIn(0.25, waitForPiperPrefetch)
++                    UIManager:scheduleIn(heartLookahead(controller) and poll_count < 4 and 0.08 or 0.25, waitForPiperPrefetch)
+                 else
+                     -- Hard timeout: play whatever we have
+                     local ok = controller.tts_engine:usePrefetched(sentence.text, sentence.index)
+@@ -1110,13 +1170,13 @@
+                 return
+             end
+             if poll_count < max_polls then
+-                UIManager:scheduleIn(0.25, waitForPiperPrefetch)
++                UIManager:scheduleIn(heartLookahead(controller) and poll_count < 4 and 0.08 or 0.25, waitForPiperPrefetch)
+             else
+                 logger.err("SyncController: Piper prefetch wait timed out, espeak fallback")
+                 controller:_playViaEspeakOrSkip(sentence, "piper prefetch wait timeout")
+             end
+         end
+-        UIManager:scheduleIn(0.25, waitForPiperPrefetch)
++        UIManager:scheduleIn(heartLookahead(controller) and poll_count < 4 and 0.08 or 0.25, waitForPiperPrefetch)
+         return
+     end
+ 
+@@ -1173,10 +1233,14 @@
+         local InfoMessage = require("ui/widget/infomessage")
+         local engine_label = self.tts_engine.backend == self.tts_engine.BACKENDS.SANOTTS
+             and _("sanoTTS") or _("Piper")
+-        UIManager:show(InfoMessage:new{
+-            text = T(_("Starting %1, please wait…"), engine_label),
+-            timeout = 3,
+-        })
++        if self.tts_engine.backend ~= self.tts_engine.BACKENDS.SANOTTS
++                or (not self._tts_heard_audio and not self._sanoStartupShown) then
++            self._sanoStartupShown = true
++            UIManager:show(InfoMessage:new{
++                text = T(_("Starting %1, please wait…"), engine_label),
++                timeout = 3,
++            })
++        end
+ 
+         -- Now wait for the current sentence to become ready
+         local poll_count = 0
+@@ -1216,14 +1280,14 @@
+                 return
+             end
+             if poll_count < max_polls then
+-                UIManager:scheduleIn(0.25, waitForPiperSynth)
++                UIManager:scheduleIn(heartLookahead(controller) and poll_count < 4 and 0.08 or 0.25, waitForPiperSynth)
+             else
+                 logger.err("SyncController: Piper queue timed out for sentence",
+                     controller.reading_sentence_idx, ", espeak fallback")
+                 controller:_playViaEspeakOrSkip(sentence, "piper queue timeout")
+             end
+         end
+-        UIManager:scheduleIn(0.25, waitForPiperSynth)
++        UIManager:scheduleIn(heartLookahead(controller) and poll_count < 4 and 0.08 or 0.25, waitForPiperSynth)
+         return
+     end
+ 
+@@ -1394,7 +1458,18 @@
+     local concat_split_points = {}   -- cumulative-ms boundaries for the sync loop
+     local concat_wav_files = {}      -- WAV paths to clean up later
+ 
+-    if self.parsed_data and self.tts_engine.audio_player_type == "gst-bt" then
++    -- Keep the first sentence tied to an actual player launch. When
++    -- highlighting is enabled, never let multiple boundaries depend on a timer.
++    local tracking = heartLookahead(self) and self.plugin and self.plugin:getSetting("highlight_sentences",true)
++    -- A persistent sink can play a fresh sentence without a process
++    -- restart. Keep each queue item intact so its own start triggers paint.
++    local clocked = tracking and self.tts_engine.audio_player_type == "kindle-gst-play"
++        and not self.tts_engine._kindle_ao_failed and self.tts_engine._useAudioOut
++        and self.tts_engine:_useAudioOut()
++    if tracking then dlog("heart-v10",clocked and "persistent" or "legacy",sentence.index) end
++    local joinKindle = not clocked and heartLookahead(self) and self.tts_engine.audio_player_type == "kindle-gst-play"
++        and self.tts_engine._piper and self.tts_engine._piper.heartJoin
++    if self.parsed_data and (joinKindle or self.tts_engine.audio_player_type == "gst-bt") then
+         local synth_t0 = UIManager:getTime()
+         local first_dur = self.tts_engine:getAudioDurationMs()
+         local cumulative_ms = first_dur
+@@ -1412,6 +1487,7 @@
+             sent_pause_s = (self.plugin and self.plugin:getSetting("sentence_pause", 0.1)) or 0.1
+             para_pause_s = (self.plugin and self.plugin:getSetting("paragraph_pause", 0.8)) or 0.8
+         end
++        if heartLookahead(self) then sent_pause_s, para_pause_s = 0, 0 end
+         local sent_pause_ms = math.floor(sent_pause_s * 1000)
+         local para_pause_ms = math.floor(para_pause_s * 1000)
+ 
+@@ -1423,6 +1499,7 @@
+         local first_padded = false
+ 
+         for idx = self.reading_sentence_idx + 1, self.total_sentences do
++            if tracking and (#concat_sentences >= 1 or self._heartSingle) then break end
+             local sent = self.parsed_data.sentences[idx]
+             if not sent or not sent.text or sent.text == "" then
+                 break
+@@ -1451,7 +1528,7 @@
+             -- internal buffer, causing mid-playback audio repeats on long
+             -- paragraphs.  When the limit is reached we break here; the
+             -- trailing-gap code after the loop supplies the final padding.
+-            local MAX_CONCAT_MS = 30000
++            local MAX_CONCAT_MS = joinKindle and 12000 or 30000
+             if cumulative_ms + pf_dur > MAX_CONCAT_MS then
+                 logger.warn("SyncController: Concat duration limit reached (",
+                     cumulative_ms + pf_dur, "ms >", MAX_CONCAT_MS,
+@@ -1459,6 +1536,8 @@
+                 break
+             end
+ 
++            if joinKindle and not self.tts_engine._piper:heartJoin(
++                    self.tts_engine.current_audio_file,pf_file) then break end
+             -- Sentence is available — apply inter-sentence gap to the
+             -- PREVIOUS sentence's WAV (trailing silence).
+             local pause_ms = 0
+@@ -1531,6 +1610,10 @@
+                 trailing_gap_ms = sent_pause_ms
+             end
+         end
++        if prev_sent and prev_sent._heartContinues and heartLookahead(self)
++                and self.plugin:getSetting("auto_advance",true) then
++            trailing_gap_ms = 0
++        end
+         if trailing_gap_ms > 0 then
+             local tg_type = (prev_sent and prev_sent.end_type == "paragraph") and "paragraph" or "sentence"
+             if #concat_files > 0 then
+@@ -1551,7 +1634,7 @@
+         -- Store trailing gap so play() can log it for diagnostics.
+         self.tts_engine._trailing_gap_ms = trailing_gap_ms
+ 
+-        if #concat_files == 0 then concat_files = nil end
++        if joinKindle or #concat_files == 0 then concat_files = nil end
+ 
+         -- Tell play() to use the original (unpadded) duration for the first
+         -- sentence's word-timing scaling if we padded it with silence.
+@@ -1621,6 +1704,10 @@
+             logger.warn("SyncController: Completion callback, concat ending at sentence",
+                 last_idx, "state=", controller.state)
+             controller.highlight_manager:clearHighlights()
++            if tracking and #concat_sentences > 0 and controller._heartPainted ~= concat_sentences[#concat_sentences] then
++                controller._heartSingle=true
++                dlog("heart-single-fallback",last_idx)
++            end
+             controller:_cleanConcatFiles()
+ 
+             -- Skip reading index past all sentences played in this concat
+@@ -1633,6 +1720,10 @@
+             -- check in readNextSentence() uses the new layout.
+             local last_sent = #concat_sentences > 0
+                 and concat_sentences[#concat_sentences] or sentence
++            if heartLookahead(controller) then
++                controller._heartCompleted = last_sent
++                if last_sent ~= sentence then controller:_rememberSpoken(last_sent.text) end
++            end
+             if controller._rotated_during_playback then
+                 controller._rotated_during_playback = false
+                 local fresh_text = controller.plugin and controller.plugin:getCurrentPageText()
+@@ -1678,8 +1769,8 @@
+             local delay = 0.2
+             if is_neural then
+                 -- Gap always padded into audio for Piper — minimal scheduling delay
+-                delay = 0.05
+-                logger.warn("SyncController: Piper gap padded in audio (", last_sent.end_type, "), delay=0.05s")
++                delay = heartLookahead(controller) and 0 or 0.05
++                logger.warn("SyncController: Piper gap padded in audio (", last_sent.end_type, "), delay=", delay)
+             elseif last_sent.end_type == "paragraph" then
+                 delay = (controller.plugin and controller.plugin:getSetting("paragraph_pause", 0.8)) or 0.8
+             else
+@@ -1734,7 +1825,7 @@
+         -- Scale the FIRST sentence's word timings to match the real WAV
+         -- duration.  play() scales engine.timing_data but the sync loop
+         -- reads sentence.words which still have the raw espeak estimates.
+-        local first_dur = self.tts_engine._current_audio_duration_ms or 0
++        local first_dur = concat_split_points[1] or self.tts_engine._current_audio_duration_ms or 0
+         if first_dur > 0 and sentence.words and #sentence.words > 0 then
+             local last_w = sentence.words[#sentence.words]
+             if last_w.end_time and last_w.end_time > 0 then
+@@ -1767,7 +1858,7 @@
+             end
+             -- Schedule next-page prefetch in background so it's ready
+             -- when we finish all sentences on this page.
+-            self:_prefetchNextPage()
++            if not heartLookahead(self) then self:_prefetchNextPage() end
+         else
+             self._concat_sentences = nil
+             self._concat_split_points = nil
+@@ -1793,6 +1884,11 @@
+             end
+         end
+ 
++        -- Single and joined clips share the same page lookahead.
++        if heartLookahead(self) then
++            self:_primeHeartPage(self.reading_sentence_idx + #concat_sentences)
++        end
++
+         -- Highlight the sentence being read — show immediately so the user
+         -- can see what is about to be spoken.  The highlight stays until the
+         -- sync loop switches to the next sentence.
+@@ -1805,9 +1901,29 @@
+             if self.tts_engine._persistent_pipeline then
+                 hl_delay = math.max(0.05, (self.tts_engine.playback_latency_ms or 300) / 1000)
+             end
++            if heartLookahead(self) then hl_delay=math.max(0,hl_delay-0.12) end
+             local hl_sched_time = UIManager:getTime()
++            local function showWhenPlaying()
++                if controller.current_sentence ~= sentence or controller.state ~= controller.STATE.PLAYING
++                        or controller._chain_generation ~= my_chain_gen then return end
++                local e=controller.tts_engine
++                if clocked and e._audioout_active and e._audioout_client then
++                    local ok,st=pcall(e._audioout_client.status,e._audioout_client,30)
++                    if (not ok or not st or not st.pos_ms or st.pos_ms <= (e._audioout_start_ms or 0))
++                        and time.to_ms(UIManager:getTime()-hl_sched_time)<650 then
++                        UIManager:scheduleIn(0.04,showWhenPlaying)
++                        return
++                    end
++                end
++                local ok,result=pcall(controller.highlightCurrentSentence,controller,sentence)
++                dlog("heart-v10-paint",sentence.index,ok and result and "ok" or "miss")
++            end
++            if clocked then
++                UIManager:scheduleIn(0,showWhenPlaying)
++            else
+             UIManager:scheduleIn(hl_delay, function()
+                 if controller.state == controller.STATE.STOPPED then return end
++                if controller.current_sentence ~= sentence then return end
+                 local hl_delta = time.to_ms(UIManager:getTime() - hl_sched_time)
+                 logger.warn("SyncController: Highlighting sentence", sentence.index,
+                     "(scheduled+" .. hl_delta .. "ms)")
+@@ -1818,6 +1934,7 @@
+             end)
+         end
+ 
++        end
+         -- Start sync loop for highlighting during this sentence
+         self._latency_locked = false  -- will be computed from actual launch time
+         self:startSentenceSyncLoop(sentence)
+@@ -1889,18 +2006,49 @@
+ Called when we're near the end of the current page's sentences so the
+ page transition is near-instant.
+ --]]
++function SyncController:_primeHeartPage(last)
++    if self._next_page_prefetched or self.total_sentences-last > 5 then return end
++    if not self.plugin or not self.plugin:getSetting("auto_advance",true) then return end
++    -- Queue the visible tail first. The normal lookahead has a 200 ms delay.
++    for i=last+1,self.total_sentences do
++        local sent=self.parsed_data.sentences[i]
++        if sent and sent.text then self.tts_engine:piperPrefetchAsync(sent.text) end
++    end
++    self:_prefetchNextPage()
++end
++
+ function SyncController:_prefetchNextPage()
+     if self._next_page_prefetched then return end
+     if not self.plugin or not self.plugin.ui then return end
+ 
++    local heart = heartLookahead(self)
++    if heart and not self.plugin:getSetting("auto_advance", true) then return end
++    local page, gen = self.parsed_data, self._page_turn_gen
++    local engine = self.tts_engine
+     self._next_page_prefetched = true
+     local plugin = self.plugin
+     local controller = self
+ 
+     -- Defer to avoid blocking the sync loop
+-    UIManager:scheduleIn(0.1, function()
++    UIManager:scheduleIn(heart and 0.02 or 0.1, function()
+         if controller.state == controller.STATE.STOPPED then return end
+-        local next_text = plugin.peekNextPageText and plugin:peekNextPageText()
++        if heart and (controller.parsed_data ~= page or controller._page_turn_gen ~= gen
++                or not controller._next_page_prefetched or controller.tts_engine ~= engine
++                or not heartLookahead(controller)) then return end
++        local next_text
++        if heart then
++            next_text = controller._wrap_peek_text
++            if not next_text and plugin.peekNextPageText then
++                local ok, peek = pcall(plugin.peekNextPageText, plugin)
++                if ok then next_text = peek end
++            end
++            if not next_text or Utils.ws(next_text)=="" or Utils.ws(next_text)==Utils.ws(page.text or "") then
++                controller._next_page_prefetched=false
++                return
++            end
++        else
++            next_text = plugin.peekNextPageText and plugin:peekNextPageText()
++        end
+         if next_text and next_text ~= "" then
+             controller._next_page_text = next_text
+             -- Parse the full next page and pre-queue upcoming sentences.
+@@ -1910,7 +2058,9 @@
+             -- of the next page's sentences will already be ready.
+             local parsed = controller.text_parser:parse(next_text)
+             if parsed and parsed.sentences and #parsed.sentences > 0 then
+-                controller:_skipCarriedPrefix(parsed, false)
++                if not heart or heartTrim(controller,parsed,page.sentences[#page.sentences])==0 then
++                    controller:_skipCarriedPrefix(parsed, false)
++                end
+             end
+             if parsed and parsed.sentences and #parsed.sentences > 0 then
+                 local is_piper = controller.tts_engine
+@@ -1922,7 +2072,7 @@
+                     -- behind current-page work.  The remaining sentences
+                     -- will be queued by readNextSentence's own lookahead
+                     -- once the page actually turns.
+-                    local MAX_NEXT_PAGE_PREFETCH = 6
++                    local MAX_NEXT_PAGE_PREFETCH = heart and 3 or 6
+                     local queued = 0
+                     for i, sent in ipairs(parsed.sentences) do
+                         if i > MAX_NEXT_PAGE_PREFETCH then break end
+@@ -2243,7 +2393,7 @@
+             and self.plugin:getSetting("highlight_sentences", true) then
+         local sentence = self.current_sentence
+         UIManager:scheduleIn(0.3, function()
+-            pcall(self.highlightCurrentSentence, self, sentence)
++            if self.current_sentence == sentence then pcall(self.highlightCurrentSentence, self, sentence) end
+         end)
+     end
+     self.current_word_index = 0  -- force word re-highlight
+@@ -2479,6 +2629,54 @@
+ Updates word highlighting based on elapsed time.
+ @param sentence table The sentence being played
+ --]]
++-- The Kindle system player has no per-sentence callbacks inside a merged
++-- file. Schedule against its PCM boundaries independently of UI polling.
++local function heartBoundaries(c, generation)
++    local points,group=c._concat_split_points,c._concat_sentences
++    local e=c.tts_engine
++    if not points or not group or not heartLookahead(c)
++        or e.audio_player_type~="kindle-gst-play" or e._audioout_active then return end
++    local chain=c._chain_generation
++    local anchor=c.sentence_sync_start
++    local offset=80 -- estimated 200ms system preroll less 120ms display lead
++    local function redraw(sent)
++        if c.current_sentence~=sent or c.state~=c.STATE.PLAYING then return end
++        if c.plugin and c.plugin:getSetting("highlight_sentences",true) then
++            local ok, painted=pcall(c.highlightCurrentSentence,c,sent)
++            dlog("heart-highlight",sent.index,ok and (painted and "ok" or "miss") or "error")
++            if not ok or not painted then
++                UIManager:scheduleIn(0.09,function()
++                    if c.sync_generation==generation and c._concat_sentences==group
++                       and c.current_sentence==sent and c.state==c.STATE.PLAYING then
++                        pcall(c.highlightCurrentSentence,c,sent)
++                    end
++                end)
++            end
++        end
++    end
++    local function advance()
++        if c.sync_generation~=generation or c._chain_generation~=chain
++           or c._concat_sentences~=group or c.state~=c.STATE.PLAYING then return end
++        local elapsed=time.to_ms(UIManager:getTime()-anchor)-offset
++        local i=c._concat_boundary_idx or 0
++        while points[i+1] and elapsed>=points[i+1] do i=i+1 end
++        if points[i+1] then
++            UIManager:scheduleIn(math.max(0.005,(points[i+1]-elapsed)/1000),advance)
++        end
++        if i>(c._concat_boundary_idx or 0) and group[i] then
++            local sent=group[i]
++            c._concat_boundary_idx=i
++            c.current_sentence=sent
++            c.current_sentence_index=sent.index
++            c.current_word_index=0
++            redraw(sent)
++            if c.playback_bar then c.playback_bar:updateProgress(c:getProgress()) end
++        end
++    end
++    dlog("heart-boundaries",#points,points[1])
++    advance()
++end
++
+ function SyncController:startSentenceSyncLoop(sentence)
+     -- Only set sentence_sync_start on a fresh start, not on resume.
+     -- resume() already adjusts sentence_sync_start for pause duration.
+@@ -2489,6 +2687,7 @@
+     -- Generation counter: old sync loops exit when a new one starts
+     self.sync_generation = (self.sync_generation or 0) + 1
+     local my_generation = self.sync_generation
++    heartBoundaries(self,my_generation)
+ 
+     local function syncUpdate()
+         -- Only exit completely if stopped or superseded
+@@ -2556,6 +2755,7 @@
+             -- Flag so the completion callback re-checks page boundaries
+             self._rotated_during_playback = true
+             -- Invalidate prefetched next page — page boundary shifted
++            self._wrap_peek_text = nil
+             self._next_page_text = nil
+             self._next_page_prefetched = false
+             logger.warn("SyncController: Rotation detected during playback",
+@@ -2597,6 +2797,24 @@
+             adjusted = (st.pos_ms or 0) - (self.tts_engine._audioout_start_ms or 0)
+         end
+ 
++        if not adjusted and heartLookahead(self) and self.tts_engine.audio_player_type=="kindle-gst-play"
++            and self.tts_engine._audio_launched_at then
++            if not self._latency_locked then
++                local launch=self.tts_engine._audio_launched_at
++                local now=UIManager:getTime()
++                local f=self.tts_engine._kindle_gst_play_bin and io.open("/tmp/.gst_play_last.log","r")
++                local playing=f and (f:read(4096) or ""):find("state=PLAYING",1,true)
++                if f then f:close() end
++                if playing or time.to_ms(now-launch)>=350 then
++                    self.sentence_sync_start=playing and now or launch
++                    self._locked_latency_ms=playing and 0 or 200
++                    self._latency_locked=true
++                else
++                    UIManager:scheduleIn(0.05,syncUpdate)
++                    return
++                end
++            end
++        end
+         if not adjusted then
+         -- Dynamic BT latency detection: poll GStreamer's stderr for the
+         -- PLAYING transition.  Once detected, anchor the sync timer to NOW
+@@ -2656,7 +2874,7 @@
+             while true do
+                 local next_b = (self._concat_boundary_idx or 0) + 1
+                 if next_b <= #self._concat_split_points
+-                        and adjusted >= self._concat_split_points[next_b] then
++                        and adjusted + (heartLookahead(self) and 120 or 0) >= self._concat_split_points[next_b] then
+                     self._concat_boundary_idx = next_b
+                     switched = true
+                 else
+@@ -2676,7 +2894,8 @@
+                 -- triggers TWO e-ink refreshes in rapid succession, which
+                 -- causes enough CPU load on ARM to starve the audio pipeline.
+                 if self.plugin and self.plugin:getSetting("highlight_sentences", true) then
+-                    pcall(self.highlightCurrentSentence, self, next_sent)
++                    local ok, painted=pcall(self.highlightCurrentSentence, self, next_sent)
++                    dlog("heart-poll-highlight",next_sent.index,ok and (painted and "ok" or "miss") or "error")
+                 else
+                     self.highlight_manager:clearHighlights()
+                 end
+@@ -2685,7 +2904,11 @@
+                 end
+                 -- When we reach the last 2 sentences, trigger next-page prefetch
+                 if bi >= #self._concat_sentences - 1 and not self._next_page_prefetched then
+-                    self:_prefetchNextPage()
++                    if heartLookahead(self) then
++                        self:_primeHeartPage(self.reading_sentence_idx)
++                    else
++                        self:_prefetchNextPage()
++                    end
+                 end
+             end
+         end
+@@ -2759,7 +2982,22 @@
+     end
+ 
+     self.current_sentence_index = sentence.index
+-    self.highlight_manager:highlightSentence(sentence, self.parsed_data)
++    if not heartLookahead(self) then return self.highlight_manager:highlightSentence(sentence,self.parsed_data) end
++    if self.current_sentence ~= sentence then return false end
++    local hm=self.highlight_manager
++    local ok,drawn=pcall(hm.highlightSentence,hm,sentence,self.parsed_data)
++    if not ok or not drawn then
++        dlog("heart-redraw",sentence.index,ok and "miss" or tostring(drawn))
++        hm._line_cache=nil
++        ok,drawn=pcall(hm.highlightSentence,hm,sentence,self.parsed_data)
++    end
++    if ok and drawn then
++        self._heartPainted=sentence
++        if hm.ui and hm.ui.dialog then UIManager:setDirty(hm.ui.dialog,"ui") end
++        return true
++    end
++    self._heartSingle=true
++    return false
+ end
+ 
+ --[[--
+@@ -2786,6 +3024,7 @@
+         end
+     end)
+ 
++    local preview = heartLookahead(self) and self._next_page_text
+     ui:handleEvent(Event:new("GotoViewRel", 1))
+ 
+     -- Never start() from peeked text: peekNextPageText can return the page
+@@ -2831,6 +3070,12 @@
+             end
+             dlog("page-turn-xp-stale", attempt)
+         end
++        if preview and after ~= before and after ~= "" and after == Utils.ws(preview) then
++            dlog("heart-page-match", attempt)
++            self._heartPrevious = self._heartCompleted
++            self:start(text)
++            return
++        end
+         if best_text and Utils.ws(best_text) == after then
+             stable = stable + 1
+         else
+@@ -2847,10 +3092,11 @@
+             return
+         end
+         dlog("page-turn-ok", "attempt", attempt, "n", #(best_text or text or ""))
++        self._heartPrevious = self._heartCompleted
+         self:start(best_text or text)
+     end
+ 
+-    UIManager:scheduleIn(0.3, function()
++    UIManager:scheduleIn(preview and 0.08 or 0.3, function()
+         tryStart(1)
+     end)
+ end
+@@ -2921,7 +3167,7 @@
+                 and self.plugin:getSetting("highlight_sentences", true) then
+             local sentence = self.current_sentence
+             UIManager:scheduleIn(0.15, function()
+-                pcall(self.highlightCurrentSentence, self, sentence)
++                if self.current_sentence == sentence then pcall(self.highlightCurrentSentence, self, sentence) end
+             end)
+         end
+         -- Reset current_word_index so the sync loop's "changed?" check
+@@ -3289,6 +3535,8 @@
+     self.current_sentence_index = 0
+     self.reading_sentence_idx = 0
+     self._highest_dispatched_idx = nil
++    self._heartSingle, self._heartPainted = nil, nil
++    self._sanoStartupShown = nil
+     self._piper_warmed_up = false
+     self._piper_abandoned = false
+     self:_setPiperQueueAbandoned(false)
+@@ -3315,6 +3563,7 @@
+     self._next_page_prefetched = false
+     self._wrap_peek_text = nil
+     self._tts_carry_skip = nil
++    self._heartPrevious, self._heartCompleted = nil, nil
+     self._spoken_norm = nil
+     self._empty_skip_advances = nil
+     self._page_turn_gen = (self._page_turn_gen or 0) + 1
+--- a/ttsengine.lua
++++ b/ttsengine.lua
+@@ -396,10 +396,23 @@
+             -- the next best available.
+             self.sanotts_voices = {}
+             self.sanotts_voice_defs = {
++                heart_nano = { engine = "nano", phonemes = "en", sample_rate = 24000 },
+                 amy = { engine = "pq8", espeak_voice = "en-us", phonemes = "en", g2p = "nano" },
+                 fr = { engine = "f32", espeak_voice = "fr", phonemes = "fr", g2p = "nano" },
+                 kristin = { engine = "int8", espeak_voice = "en-us", phonemes = "en", g2p = "nano" },
+             }
++            -- Only expose the Heart Nano model paired with this server.
++            local nano_dir = sanotts_dir .. "/voice-nano"
++            local function nano_size(file, expected)
++                local f = io.open(nano_dir .. "/" .. file, "rb")
++                if not f then return false end
++                local size = f:seek("end")
++                f:close()
++                return size == expected
++            end
++            if nano_size("front_q8.bin", 109296) and nano_size("model_q8.bin", 235936) then
++                self.sanotts_voices.heart_nano = nano_dir
++            end
+             local af = io.open(sanotts_dir .. "/voice-amy/front_meta_q8.bin", "r")
+             local aw = io.open(sanotts_dir .. "/voice-amy/front_weights_q8.bin", "r")
+             local dm = io.open(sanotts_dir .. "/voice-amy/meta_q8.bin", "r")
+@@ -4627,10 +4640,18 @@
+         -- PLAYING, so bug reports carry the spawn-to-preroll latency (the
+         -- per-sentence startup cost a persistent pipeline would remove).
+         local preroll_logged = false
++        -- Allow for the Kindle mixer padding and slow startup. Only count
++        -- active polls, so a pause or busy UI cannot exhaust this budget.
++        local clip_ms = not from_bundled and engine:getWavDurationMs(file_path)
++        local recovery_poll = clip_ms and clip_ms > 0 and math.ceil((clip_ms + 4000) / 100)
++        local recovering = false
++        local reported_pause = false
+         local function pollGstPlayDone()
+             if (engine.play_generation or 0) ~= my_gen then return end
+             if not engine.is_speaking then return end
+             if engine.is_paused then
++                if not reported_pause then dlog("player-poll-paused", "pid", pid) end
++                reported_pause = true
+                 UIManager:scheduleIn(0.3, pollGstPlayDone)
+                 return
+             end
+@@ -4654,7 +4675,29 @@
+             -- Check if process still running via /proc
+             local proc_fh = pid and io.open("/proc/" .. pid .. "/status", "r")
+             if proc_fh then
++                local status = proc_fh:read(512) or ""
+                 proc_fh:close()
++                if status:match("\nState:%s*[ZX]") then
++                    dlog("player-reaped-or-zombie", "pid", pid)
++                    proc_fh = nil
++                elseif not from_bundled and recovery_poll and poll_count >= recovery_poll
++                    and not recovering and engine._gst_play_pid == pid
++                    and engine._gst_system_raw_file and not status:match("\nState:%s*[Tt]") then
++                    local cmd = io.open("/proc/" .. pid .. "/cmdline", "r")
++                    if cmd then
++                        local args = cmd:read("*a") or ""
++                        cmd:close()
++                        local exe = args:match("^([^%z]+)") or ""
++                        if exe:match("([^/]+)$") == "gst-launch-0.10"
++                            and args:find("\0location=" .. engine._gst_system_raw_file .. "\0", 1, true) then
++                            recovering = true
++                            dlog("player-overrun", "pid", pid, "clip_ms", clip_ms)
++                            os.execute("kill -TERM " .. pid .. " 2>/dev/null")
++                        end
++                    end
++                end
++            end
++            if proc_fh then
+                 -- Still running -- perform a health check after a few seconds.
+                 -- Bundled helper only: the system gst-launch pipeline has no
+                 -- marker line, and killing it mid-sentence would cut speech
+@@ -7482,6 +7525,9 @@
+ function TTSEngine:listSanottsVoices()
+     local out = {}
+     local v = self.sanotts_voices or {}
++    if v.heart_nano then
++        table.insert(out, { name = "heart_nano", label = "Heart Nano (English, 24 kHz)", dir = v.heart_nano })
++    end
+     if v.kristin then
+         table.insert(out, { name = "kristin", label = "kristin (English, 700 KB, fast)", dir = v.kristin })
+     end
+@@ -7505,6 +7551,9 @@
+     self.sanotts_voice_name = name
+     self.sanotts_voice_dir = self.sanotts_voices[name]
+     self.sanotts_voice_cfg = self.sanotts_voice_defs and self.sanotts_voice_defs[name] or nil
++    if self.backend == self.BACKENDS.SANOTTS then
++        self._piper_sample_rate = (self.sanotts_voice_cfg and self.sanotts_voice_cfg.sample_rate) or 22050
++    end
+     logger.dbg("TTSEngine: sanoTTS voice set to", name)
+     if old and old ~= name and self._piper then
+         self._piper:stopServers()
+@@ -7573,8 +7622,8 @@
+         self.backend_cmd = self.piper_cmd or "piper"
+     elseif backend == self.BACKENDS.SANOTTS then
+         -- snt_server needs no backend_cmd (the queue builds its own command);
+-        -- sample rate is fixed at 22050 for the int8 voice.
+-        self._piper_sample_rate = 22050
++        -- Heart Nano outputs 24 kHz.
++        self._piper_sample_rate = (self.sanotts_voice_cfg and self.sanotts_voice_cfg.sample_rate) or 22050
+     elseif backend == self.BACKENDS.SANOTTS_JP then
+         -- snt_jp_server likewise builds its own command; the Japanese core
+         -- is also fixed at 22050.

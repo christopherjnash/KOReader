@@ -1,0 +1,7 @@
+patches/2-readeck-added-order.lua
+patches/2-readeck-footer-title.lua
+patches/2-readeck-readable-covers.lua
+patches/2-readeck-reading-time-badge.lua
+patches/2-readeck-top-right-corner-favorite.lua
+patches/2-reader-header-centered.lua
+patches/2-reader-header-cornered-readeck-pub-date.lua
