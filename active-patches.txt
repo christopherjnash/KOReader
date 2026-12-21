@@ -1,3 +1,4 @@
+patches/2-bookorbit-simpleui.lua
 patches/2-readeck-added-order.lua
 patches/2-readeck-footer-title.lua
 patches/2-readeck-readable-covers.lua

@@ -8,3 +8,14 @@ references
 **/audiobook-bug-report-*.txt
 **/Indexer_Dump_*.txt
 /audiobook.koplugin/
+/Kindle-Companion*.zip
+/bookorbit.koplugin*.zip
+/plugins/bookorbit.koplugin/
+/settings/*
+!/settings/simpleui/
+/settings/simpleui/*
+!/settings/simpleui/sui_icons/
+/settings/simpleui/sui_icons/*
+!/settings/simpleui/sui_icons/bookorbit.svg
+!/settings/simpleui/sui_icons/readeck.svg
+/settings.reader.lua*

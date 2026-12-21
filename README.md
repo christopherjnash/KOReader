@@ -5,12 +5,25 @@ My Kindle customizations and plugin inventory, updated December 21, 2026.
 ## Current setup
 
 - [icons](icons) contains the ten SVG icons from my KOReader folder.
-- [patches](patches) contains my reader and Readeck tweaks. Use [the active list](active-patches.txt) to choose the seven files for this setup. Older patches are retained for reference. Avoid installing both corner header variants together.
+- [patches](patches) contains my BookOrbit, reader and Readeck tweaks. Use [the active list](active-patches.txt) to choose the eight files for this setup. Older patches are retained for reference. Avoid installing both corner header variants together.
 - [Readeck](plugins/readeck.koplugin) is my modified version of [Ice Year's plugin](https://github.com/iceyear/readeck.koplugin).
 - [Audiobook](customizations/audiobook) contains my changes to [audiobook.koplugin 0.6.25](https://github.com/stradichenko/audiobook.koplugin/tree/v0.6.25), including Heart Nano v10, playback speed controls, page preloading and highlighting.
 - SimpleUI 3.1.0 and BookOrbit 2.6.1 are installed separately. The [Lua inventory](plugin-lua.sha256) covers 520 files across 43 plugin directories. Run `sha256sum -c plugin-lua.sha256` from the matching KOReader directory with the manifest available there.
 
 This is a customization repository. It excludes books, audio caches, databases, logs, account settings and bundled third-party runtimes. Back up device settings separately.
+
+## Kindle setup and BookOrbit
+
+Download [Kindle-Guide.html](docs/Kindle-Guide.html) using GitHub’s Download raw file button and open it in a browser. It covers mobile setup, requests, creating narrated editions, Bluetooth, cross-device progress and the optional SimpleUI and Readeck setup. For a fresh setup without the companion ZIP, see [the folder map](docs/setup.md).
+
+### SimpleUI integration v1.2
+
+Tested on my Kindle with SimpleUI 3.1.0 and BookOrbit 2.6.1. Copy [2-bookorbit-simpleui.lua](patches/2-bookorbit-simpleui.lua) to `koreader/patches/` and the [two custom icons](settings/simpleui/sui_icons) to `koreader/settings/simpleui/sui_icons/`. Restart KOReader.
+
+- Keep BookOrbit → Opening BookOrbit set to **Show the file browser**. Keep **Auto-sync** on for automatic progress updates.
+- In SimpleUI, make a custom Quick Action using **System Actions → BookOrbit: open**. Label it **BookOrbit** and assign the orbit icon. Add it and the built-in **Stats** action to the navigation bar.
+- My layout is **Readeck · Library · Home · Stats · BookOrbit**. Library is local Flat View with series grouping off. BookOrbit opens remote All books. Stats opens BookOrbit Insights, including from Home. The integration draws SimpleUI tabs under the catalog lists and dashboard.
+- To revert, remove just the integration patch and restart. The regular SimpleUI statistics and BookOrbit dashboard actions return.
 
 ## Restore Heart Nano
 
