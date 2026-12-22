@@ -27,66 +27,94 @@ local function attach(c)
     local bar = require("screens/sui_bottombar")
     local cfg = require("infra/sui_config")
     local input = require("engines/sui_window").Input
-    local group = require("ui/widget/horizontalgroup")
+    local overlap = require("ui/widget/overlapgroup")
     local geom = require("ui/geometry")
     local screen, recalc, finish = c.listScreen, c.recalculateListPageDimen, c.finishCustomUpdate
-    local function build(width)
-        local tabs, count = cfg.loadTabConfig(), cfg.getNumTabs()
-        local widths = bar.getTabWidths(count, width)
-        local row = group:new{ align = "top" }
-        for i = 1, count do
-            local id = assert(tabs[i])
-            local orbit = tostring(cfg.getActionById(id).label):lower():find("bookorbit",1,true) ~= nil
-            local stats = id == "stats_calendar"
-            local active = (stats and c:dashboardMode() and c:boardPage() == insightPage(c))
-                or (orbit and not c:dashboardMode())
-            local cell = bar.buildTabCell(id, active, widths[i], cfg.getNavbarMode())
-            row[i] = input.tapable(cell, { on_tap = function()
-                if c.catalog_closed or c.bulk_running or c.current_context.list_sheet
-                    or c:isBulkSelectionActive() then return end
-                if c.board_edit then return end
-                if stats then return showInsights(c) end
-                if orbit then
-                    c:loadBooks({}, "All books", false)
-                    return
+    -- v1.3: use the same dock and reserved footprint as wrapWithNavbar.
+    -- Only decorate the native cells with tap handlers on this catalog instance.
+    if bar.TOTAL_H() <= 0 then return end
+    local function build()
+        local tabs = cfg.loadTabConfig()
+        local active
+        if c:dashboardMode() then
+            if c:boardPage() == insightPage(c) then active = "stats_calendar" end
+        else
+            for _,id in ipairs(tabs) do
+                if tostring(cfg.getActionById(id).label):lower():find("bookorbit",1,true) then
+                    active = id
+                    break
                 end
+            end
+        end
+        local dock
+        if cfg.isNavpagerEnabled() then
+            local prev, next_page = true, true
+            if c:dashboardMode() then
+                prev, next_page = c:boardPage() > 1, c:boardPage() < 4
+            elseif c.listPaging then
+                local pages = c:listPaging()
+                prev = pages.has_prev or (pages.page or 1) > 1
+                next_page = pages.has_next or (pages.page or 1) < (pages.pages or 1)
+            end
+            dock = bar.buildBarWidgetWithArrows(active,tabs,cfg.getNavbarMode(),prev,next_page)
+        else
+            dock = bar.buildBarWidget(active,tabs)
+        end
+        local row = dock._tab_row
+        local function bind(index, callback)
+            local cell = row[index]
+            local size = cell:getSize()
+            row[index] = input.tapable(cell, { on_tap = function()
+                if c.catalog_closed or c.bulk_running or c.current_context.list_sheet
+                    or c:isBulkSelectionActive() or c.board_edit then return end
+                callback()
+            end }, geom:new{w=size.w, h=size.h})
+        end
+        for _,slot in ipairs(dock._tab_state.cells) do
+            local id = slot.id
+            local orbit = tostring(cfg.getActionById(id).label):lower():find("bookorbit",1,true)
+            bind(slot.index, function()
+                if id == "stats_calendar" then return showInsights(c) end
+                if orbit then return c:loadBooks({}, "All books", false) end
                 c.close_callback()
                 UI:nextTick(function()
                     if require("apps/filemanager/filemanager").instance == fm then
                         plugin:_onTabTap(id, fm)
                     end
                 end)
-            end }, geom:new{w=widths[i], h=bar.BAR_H()})
+            end)
         end
-        return row
+        if dock._navpager_has_arrows then
+            bind(1, function() c:onPrevPage() end)
+            bind(#row, function() c:onNextPage() end)
+        end
+        dock.overlap_offset = {0,0}
+        return overlap:new{
+            dimen = geom:new{w=c.inner_dimen.w, h=bar.TOTAL_H()}, dock,
+        }
     end
-    local w,h = screen(c)
-    local probe = build(w)
-    local height = probe:getSize().h
-    assert(height > 0 and height < h/3)
-    probe:free()
     -- Match server page capacity to the reduced grid as well as its drawing area.
     function c:listScreen()
         local width, full = screen(self)
-        return width, full - height
+        return width, full - bar.TOTAL_H()
     end
     function c:recalculateListPageDimen()
         recalc(self)
-        self.available_height = self.available_height - height
+        self.available_height = self.available_height - bar.TOTAL_H()
         self.item_dimen.h = self.available_height
     end
     local dashboard = c.recalculateDashboardDimen
     if dashboard then
         function c:recalculateDashboardDimen()
             dashboard(self)
-            self.available_height = self.available_height - height
+            self.available_height = self.available_height - bar.TOTAL_H()
             self.item_dimen.h = self.available_height
         end
     end
     c._sui_bar = true
     function c:finishCustomUpdate(...)
         if self:listMode() or (dashboard and self:dashboardMode()) then
-            local ok,row = pcall(build,self.inner_dimen.w)
+            local ok,row = pcall(build)
             if ok then table.insert(self.item_group,row)
             else log.warn("BookOrbit navbar:",row) end
         end

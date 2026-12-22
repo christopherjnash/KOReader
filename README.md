@@ -16,9 +16,9 @@ This is a customization repository. It excludes books, audio caches, databases, 
 
 Download [Kindle-Guide.html](docs/Kindle-Guide.html) using GitHub’s Download raw file button and open it in a browser. It covers mobile setup, requests, creating narrated editions, Bluetooth, cross-device progress and the optional SimpleUI and Readeck setup. For a fresh setup without the companion ZIP, see [the folder map](docs/setup.md).
 
-### SimpleUI integration v1.2
+### SimpleUI integration v1.3
 
-Tested on my Kindle with SimpleUI 3.1.0 and BookOrbit 2.6.1. Copy [2-bookorbit-simpleui.lua](patches/2-bookorbit-simpleui.lua) to `koreader/patches/` and the [two custom icons](settings/simpleui/sui_icons) to `koreader/settings/simpleui/sui_icons/`. Restart KOReader.
+Version 1.3 uses SimpleUI’s native dock builder and reserved height, including side margins and bottom spacing. Layout and navigation checks passed in Lua simulations. Version 1.2 was tested on my Kindle with SimpleUI 3.1.0 and BookOrbit 2.6.1. Copy [2-bookorbit-simpleui.lua](patches/2-bookorbit-simpleui.lua) to `koreader/patches/` and the [two custom icons](settings/simpleui/sui_icons) to `koreader/settings/simpleui/sui_icons/`. Restart KOReader.
 
 - Keep BookOrbit → Opening BookOrbit set to **Show the file browser**. Keep **Auto-sync** on for automatic progress updates.
 - In SimpleUI, make a custom Quick Action using **System Actions → BookOrbit: open**. Label it **BookOrbit** and assign the orbit icon. Add it and the built-in **Stats** action to the navigation bar.
