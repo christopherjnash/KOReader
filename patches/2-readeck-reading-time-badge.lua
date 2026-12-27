@@ -1,4 +1,4 @@
--- Readeck reading-time badge for KOReader + SimpleUI, version 1.0.1.
+-- Readeck reading-time badge for KOReader + SimpleUI, version 1.1.0.
 -- SPDX-License-Identifier: MIT
 --
 -- INSTALL: Copy this file into koreader/patches/ and restart KOReader.
@@ -87,6 +87,15 @@ local function getMinutes(filepath)
         metadata_warning_shown = true
         logger.warn("Readeck time badge: unreadable metadata; skipping badge", minutes)
     end
+end
+
+-- Shared by the list and sleep patches. Never write to stored metadata.
+package.loaded["readeck.minutes"] = function(file, by, suffix)
+    local n = getMinutes(file)
+    if not n then return by end
+    local label = string.format("%d min", n) .. (suffix or "")
+    if not by or by == "" then return label end
+    return by .. " · " .. label
 end
 
 local function makeBadge(CW, minutes, cell_min, scale)

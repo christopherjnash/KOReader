@@ -14,8 +14,9 @@ This is a customization repository. It excludes books, audio caches, databases, 
 
 ## Readeck articles
 
-Copy the three linked Lua files into `koreader/patches/`, replacing any older copies with the same names. Restart KOReader.
+Copy the four linked Lua files into `koreader/patches/`, replacing any older copies with the same names. Restart KOReader.
 
+- [Reading-time badge](patches/2-readeck-reading-time-badge.lua) keeps grid badges and supplies the total Readeck estimate to the list (Author · 11 min) and sleep cover (Author · 11 min read). Missing estimates are omitted.
 - [Reading order](patches/2-readeck-added-order.lua) puts in-progress articles first, most recently read first. Unread articles follow, newest added first. Finished articles come last.
 - [List view](patches/2-readeck-list-view.lua) uses SimpleUI 3.1.0 and CoverBrowser to show thumbnails and metadata in the configured Readeck folder. Leaving it restores the usual library layout.
 - [Sleep cover](patches/2-readeck-sleep-cover.lua) requires the current book cover sleep setting. An open Readeck article shows its publication, title, byline when available and local cover art when available. Other books keep their usual sleep screen.

@@ -1,4 +1,4 @@
--- Readeck sleep cover v1.0.0 | KOReader
+-- Readeck sleep cover v1.1.0 | KOReader
 -- Select current book cover in KOReader's sleep screen settings.
 -- Only the open Readeck article is eligible. No network or EPUB writes.
 local logger = require("logger")
@@ -56,6 +56,8 @@ local function render(ui, file, image)
     local title, by, source = field("title"), field("authors"), field("publisher")
     if title == "" then title = file:match("([^/]+)%.[^.]+$") or "Readeck" end
     if by == source then by = "" end
+    local estimate = package.loaded["readeck.minutes"]
+    if type(estimate) == "function" then by = estimate(file, by, " read") end
     if source == "" then source = "Readeck" end
     local canvas = BB.new(w, h, BB.TYPE_BB8)
     local function compose()
