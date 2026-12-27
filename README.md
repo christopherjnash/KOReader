@@ -1,16 +1,24 @@
 # KOReader Toolbox
 
-My Kindle customizations and plugin inventory, updated December 21, 2026.
+My Kindle customizations and plugin inventory, updated December 27, 2026.
 
 ## Current setup
 
 - [icons](icons) contains the ten SVG icons from my KOReader folder.
-- [patches](patches) contains my BookOrbit, reader and Readeck tweaks. Use [the active list](active-patches.txt) to choose the eight files for this setup. Older patches are retained for reference. Avoid installing both corner header variants together.
+- [patches](patches) contains my BookOrbit, reader and Readeck tweaks. Use [the active list](active-patches.txt) to choose the ten files for this setup. Older patches are retained for reference. Avoid installing both corner header variants together.
 - [Readeck](plugins/readeck.koplugin) is my modified version of [Ice Year's plugin](https://github.com/iceyear/readeck.koplugin).
 - [Audiobook](customizations/audiobook) contains my changes to [audiobook.koplugin 0.6.25](https://github.com/stradichenko/audiobook.koplugin/tree/v0.6.25), including Heart Nano v10, playback speed controls, page preloading and highlighting.
 - SimpleUI 3.1.0 and BookOrbit 2.6.1 are installed separately. The [Lua inventory](plugin-lua.sha256) covers 520 files across 43 plugin directories. Run `sha256sum -c plugin-lua.sha256` from the matching KOReader directory with the manifest available there.
 
 This is a customization repository. It excludes books, audio caches, databases, logs, account settings and bundled third-party runtimes. Back up device settings separately.
+
+## Readeck articles
+
+Copy the three linked Lua files into `koreader/patches/`, replacing any older copies with the same names. Restart KOReader.
+
+- [Reading order](patches/2-readeck-added-order.lua) puts in-progress articles first, most recently read first. Unread articles follow, newest added first. Finished articles come last.
+- [List view](patches/2-readeck-list-view.lua) uses SimpleUI 3.1.0 and CoverBrowser to show thumbnails and metadata in the configured Readeck folder. Leaving it restores the usual library layout.
+- [Sleep cover](patches/2-readeck-sleep-cover.lua) requires the current book cover sleep setting. An open Readeck article shows its publication, title, byline when available and local cover art when available. Other books keep their usual sleep screen.
 
 ## Kindle setup and BookOrbit
 
