@@ -1,4 +1,4 @@
--- Readeck landscape covers v1.6.1 | KOReader user patch
+-- Readeck landscape covers v1.6.0 | KOReader user patch
 -- Install in koreader/patches/, then restart KOReader. Requires SimpleUI.
 -- Replaces generated text covers only: real/custom image covers stay intact.
 
@@ -75,7 +75,7 @@ local function install()
 
     local function landscape(w,h)
         local border = Style.BADGE_BORDER_SZ or 1
-        local iw,ih = max(1,floor(w)),max(1,floor(h))
+        local iw,ih = max(1,floor(w-2*border)),max(1,floor(h-2*border))
         local H = floor(1000*ih/iw+.5)
         -- Keep the ribbon square. Scale only the hills to fit the bottom 36%.
         local scale = math.min(1.85,H/790)
@@ -88,15 +88,15 @@ local function install()
 <path fill="#858585" d="M0 216 Q180 112 384 177 T730 182 Q890 108 1000 131V420H0Z"/>
 <path fill="#515151" d="M0 228 Q211 313 500 230 T1000 246V420H0Z"/>
 <path fill="#202020" d="M0 358 Q215 227 460 319 T1000 256V420H0Z"/>
-</g><rect width="1000" height="%d" fill="none" stroke="#212121" stroke-width="%.4f"/></svg>]=],iw,ih,H,H,floor(500-125*scale),floor(H*.336-121*scale),scale,mark,floor(H*.64),(H*.36+2)/420,H,2000*border/iw)
+</g></svg>]=],iw,ih,H,H,floor(500-125*scale),floor(H*.336-121*scale),scale,mark,floor(H*.64),(H*.36+2)/420)
         local image = assert(require("ui/renderimage"):renderSVGImageDataWithCRengine(svg,#svg,iw,ih))
         local content = Image:new{
             image=image, image_disposable=true, width=iw, height=ih,
-            original_in_nightmode=true,
+            original_in_nightmode=false,
         }
         return FrameContainer:new{
             width = w, height = h, margin = 0, padding = 0,
-            bordersize = 0,
+            bordersize = border, color = Style.COLOR.text_primary,
             background = Style.COLOR.surface, content,
         }
     end

@@ -20,7 +20,7 @@ Copy the seven linked Lua files into `koreader/patches/`, replacing any older co
 - [Reading order](patches/2-readeck-added-order.lua) puts in-progress articles first, most recently read first. Unread articles follow, newest added first. Finished articles come last.
 - [List view](patches/2-readeck-list-view.lua) uses SimpleUI 3.1.0 and CoverBrowser to show reading progress, metadata and available artwork in the configured Readeck folder. Leaving it restores the usual library layout.
 - [Sleep cover](patches/2-readeck-sleep-cover.lua) requires the current book cover sleep setting. The last Readeck article shows its title, source, available reading details and layered hills. Allow covers in the file manager to see it after closing the article.
-- [Generated covers](patches/2-readeck-readable-covers.lua) display the Readeck ribbon and hills on a light background in both day and night modes. Custom and embedded covers take priority.
+- [Generated covers](patches/2-readeck-readable-covers.lua) display the Readeck ribbon and hills with a light background by day and an inverted background in night mode. Custom and embedded covers take priority.
 - [Progress sync](patches/2-readeck-skip-autosync.lua) skips automatic KOReader progress sync for Readeck EPUBs. Manual sync remains available.
 - [Transition messages](patches/2-readeck-transition-messages.lua) replace SimpleUI cover transitions with short opening and closing messages for articles and books.
 
