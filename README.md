@@ -5,7 +5,7 @@ My Kindle customizations and plugin inventory, updated December 27, 2026.
 ## Current setup
 
 - [icons](icons) contains the ten SVG icons from my KOReader folder.
-- [patches](patches) contains my BookOrbit, reader and Readeck tweaks. Use [the active list](active-patches.txt) to choose the ten files for this setup. Older patches are retained for reference. Avoid installing both corner header variants together.
+- [patches](patches) contains my BookOrbit, reader and Readeck tweaks. Use [the active list](active-patches.txt) to choose the twelve files for this setup. Older patches are retained for reference. Avoid installing both corner header variants together.
 - [Readeck](plugins/readeck.koplugin) is my modified version of [Ice Year's plugin](https://github.com/iceyear/readeck.koplugin).
 - [Audiobook](customizations/audiobook) contains my changes to [audiobook.koplugin 0.6.25](https://github.com/stradichenko/audiobook.koplugin/tree/v0.6.25), including Heart Nano v10, playback speed controls, page preloading and highlighting.
 - SimpleUI 3.1.0 and BookOrbit 2.6.1 are installed separately. The [Lua inventory](plugin-lua.sha256) covers 520 files across 43 plugin directories. Run `sha256sum -c plugin-lua.sha256` from the matching KOReader directory with the manifest available there.
@@ -14,12 +14,15 @@ This is a customization repository. It excludes books, audio caches, databases, 
 
 ## Readeck articles
 
-Copy the four linked Lua files into `koreader/patches/`, replacing any older copies with the same names. Restart KOReader.
+Copy the seven linked Lua files into `koreader/patches/`, replacing any older copies with the same names. Restart KOReader.
 
-- [Reading-time badge](patches/2-readeck-reading-time-badge.lua) keeps grid badges and supplies the total Readeck estimate to the list (Author · 11 min) and sleep cover (Author · 11 min read). Missing estimates are omitted.
+- [Reading-time badge](patches/2-readeck-reading-time-badge.lua) keeps grid badges and supplies the total Readeck estimate to the list (Author · 11 min) and sleep cover. Missing estimates are omitted.
 - [Reading order](patches/2-readeck-added-order.lua) puts in-progress articles first, most recently read first. Unread articles follow, newest added first. Finished articles come last.
-- [List view](patches/2-readeck-list-view.lua) uses SimpleUI 3.1.0 and CoverBrowser to show thumbnails and metadata in the configured Readeck folder. Leaving it restores the usual library layout.
-- [Sleep cover](patches/2-readeck-sleep-cover.lua) requires the current book cover sleep setting. An open Readeck article shows its publication, title, byline when available and local cover art when available. Other books keep their usual sleep screen.
+- [List view](patches/2-readeck-list-view.lua) uses SimpleUI 3.1.0 and CoverBrowser to show reading progress, metadata and available artwork in the configured Readeck folder. Leaving it restores the usual library layout.
+- [Sleep cover](patches/2-readeck-sleep-cover.lua) requires the current book cover sleep setting. The last Readeck article shows its title, source, available reading details and layered hills. Allow covers in the file manager to see it after closing the article.
+- [Generated covers](patches/2-readeck-readable-covers.lua) display the Readeck ribbon and hills on a light background in both day and night modes. Custom and embedded covers take priority.
+- [Progress sync](patches/2-readeck-skip-autosync.lua) skips automatic KOReader progress sync for Readeck EPUBs. Manual sync remains available.
+- [Transition messages](patches/2-readeck-transition-messages.lua) replace SimpleUI cover transitions with short opening and closing messages for articles and books.
 
 ## Kindle setup and BookOrbit
 

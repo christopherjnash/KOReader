@@ -1,4 +1,4 @@
--- Readable Readeck generated covers v1.0.0 | KOReader user patch
+-- Readeck landscape covers v1.6.1 | KOReader user patch
 -- Install in koreader/patches/, then restart KOReader. Requires SimpleUI.
 -- Replaces generated text covers only: real/custom image covers stay intact.
 
@@ -6,11 +6,6 @@
 local READECK_FOLDER = nil -- nil = Readeck's configured download directory
 -- Or use an absolute path, e.g. "/mnt/us/documents/Readeck".
 local INCLUDE_SUBFOLDERS = false
-local TITLE_MIN_SIZE = 14
-local AUTHOR_MIN_SIZE = 12
-local TITLE_MAX_SIZE = 20 -- automatically raised if MIN is greater
-local AUTHOR_MAX_SIZE = 14
--- Sizes use KOReader Font:getFace(), including the app's font/DPI scaling.
 -- END SETTINGS -------------------------------------------------------------
 
 local userpatch = require("userpatch")
@@ -66,101 +61,42 @@ local function withFile(path, fn, ...)
     return unpack(result, 2, result.n)
 end
 
+-- Readeck web/media/logo.svg, original paths adapted to e-ink.
+local mark = [=[<path fill="#ababab" d="M 191.011719 69.769531 L 91.191406 116.308594 L 91.191406 187.800781 L 218.394531 128.492188 Z M 191.011719 69.769531 "/><path fill="#626262" d="M 91.191406 117.808594 L 91.191406 189.304688 L 197.078125 238.671875 L 190.730469 199.960938 L 224.460938 179.949219 Z M 91.191406 117.808594 "/><path fill="#212121" d="M 26.386719 38.96875 L 91.191406 38.96875 L 91.191406 230.949219 L 26.386719 230.949219 Z M 26.386719 38.96875 "/><path fill="#404040" d="M 26.382812 38.96875 L 26.382812 43.105469 L 213.953125 130.5625 L 218.398438 128.488281 Z M 26.382812 38.96875 "/><path fill="#888888" d="M 91.191406 3.222656 L 26.386719 38.96875 L 218.394531 128.492188 L 218.394531 57 Z M 91.191406 3.222656 "/><path fill="#ffffff" d="M 91.191406 69.1875 L 91.191406 116.308594 L 141.726562 92.75 Z M 91.191406 69.1875 "/>]=]
 local function install()
     local Placeholder = require("engines/sui_cover_placeholder")
     if Placeholder._readeck_readable_v1 then return end
-    local Font = require("ui/font")
-    local TextBoxWidget = require("ui/widget/textboxwidget")
     local FrameContainer = require("ui/widget/container/framecontainer")
-    local OverlapGroup = require("ui/widget/overlapgroup")
-    local LineWidget = require("ui/widget/linewidget")
-    local Geom = require("ui/geometry")
-    local RenderText = require("ui/rendertext")
-    local BD = require("ui/bidi")
+    local Image = require("ui/widget/imagewidget")
     local Style = require("features/sui_style")
-    local Shared = require("modules/module_books_shared")
+    local found, Shared = pcall(require, "modules/module_books_shared")
+    if not found then Shared = require("modules/sui_module_books_shared") end
     local floor, max = math.floor, math.max
 
-    local function textBox(text, size, width, height)
-        return TextBoxWidget:new{
-            text = BD.auto(text),
-            face = Font:getFace(Style.FACE_REGULAR, size),
-            width = width,
-            height = height,
-            height_adjust = height ~= nil,
-            height_overflow_show_ellipsis = height ~= nil,
-            alignment = "center",
-            fgcolor = Style.COLOR.text_primary,
-            bgcolor = nil,
-            alpha = true,
-        }
-    end
-
-    local function oneLine(size, width)
-        local box = textBox("Ag", size, width)
-        local h = box:getSize().h
-        box:free(true)
-        return h
-    end
-
-    local function fit(text, width, height, minimum, maximum)
-        if height < oneLine(minimum, width) then return nil end
-        local face = Font:getFace(Style.FACE_REGULAR, minimum)
-        if width <= RenderText:getEllipsisWidth(face) then return nil end
-        for size = max(minimum, maximum), minimum, -1 do
-            local box = textBox(text, size, width)
-            if box:getSize().h <= height then return box end
-            box:free(true)
-        end
-        return textBox(text, minimum, width, height)
-    end
-
-    local function readableCover(w, h, title, authors)
+    local function landscape(w,h)
         local border = Style.BADGE_BORDER_SZ or 1
-        local iw, ih = max(1, w - border * 2), max(1, h - border * 2)
-        local margin = max(border * 2, floor(iw * 0.08))
-        local top = max(border * 2, floor(ih * 0.08))
-        local width = max(1, iw - 2 * margin)
-        -- Keep the lowest part clear for progress/reading-time badges.
-        local height = max(0, ih - top - floor(ih * 0.13))
-        local content = OverlapGroup:new{ dimen = Geom:new{ w = iw, h = ih } }
-        title = type(title) == "string" and title ~= "" and title or "Untitled"
-        authors = type(authors) == "string" and authors:gsub("[\r\n]+", ", ") or ""
-        local title_min = max(1, floor(tonumber(TITLE_MIN_SIZE) or 20))
-        local author_min = max(1, floor(tonumber(AUTHOR_MIN_SIZE) or 14))
-        local gap = max(4, floor(ih * 0.04))
-        local author_height = 0
-        if authors ~= "" then
-            author_height = max(oneLine(author_min, width), floor(height * 0.24))
-            if height - author_height - gap < oneLine(title_min, width) then
-                -- A tiny thumbnail cannot hold both minimum-sized lines.
-                author_height = 0
-            end
-        end
-        local title_height = height - (author_height > 0 and author_height + gap or 0)
-        local function place(box, y, area)
-            if not box then return end
-            local size = box:getSize()
-            box.overlap_offset = { margin, y + max(0, floor((area - size.h) / 2)) }
-            content[#content + 1] = box
-        end
-        place(fit(title, width, title_height, title_min,
-            floor(tonumber(TITLE_MAX_SIZE) or title_min)), top, title_height)
-        if author_height > 0 then
-            local divider = LineWidget:new{
-                dimen = Geom:new{ w = max(1, floor(width * 0.35)), h = max(1, border) },
-                background = Style.COLOR.text_primary,
-            }
-            divider.overlap_offset = { floor((iw - divider.dimen.w) / 2),
-                top + title_height + floor(gap / 2) }
-            content[#content + 1] = divider
-            place(fit(authors, width, author_height, author_min,
-                floor(tonumber(AUTHOR_MAX_SIZE) or author_min)),
-                top + title_height + gap, author_height)
-        end
+        local iw,ih = max(1,floor(w)),max(1,floor(h))
+        local H = floor(1000*ih/iw+.5)
+        -- Keep the ribbon square. Scale only the hills to fit the bottom 36%.
+        local scale = math.min(1.85,H/790)
+        local svg = string.format([=[<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 1000 %d">
+<rect width="1000" height="%d" fill="white"/>
+<g transform="translate(%d %d) scale(%.5f)">%s</g>
+<g transform="translate(0 %d) scale(1 %.5f)">
+<path fill="#dedede" d="M0 86 Q172 -32 360 48 T715 64 Q855 22 1000 0V420H0Z"/>
+<path fill="#b7b7b7" d="M0 94 Q200 184 454 101 T810 105 Q930 152 1000 90V420H0Z"/>
+<path fill="#858585" d="M0 216 Q180 112 384 177 T730 182 Q890 108 1000 131V420H0Z"/>
+<path fill="#515151" d="M0 228 Q211 313 500 230 T1000 246V420H0Z"/>
+<path fill="#202020" d="M0 358 Q215 227 460 319 T1000 256V420H0Z"/>
+</g><rect width="1000" height="%d" fill="none" stroke="#212121" stroke-width="%.4f"/></svg>]=],iw,ih,H,H,floor(500-125*scale),floor(H*.336-121*scale),scale,mark,floor(H*.64),(H*.36+2)/420,H,2000*border/iw)
+        local image = assert(require("ui/renderimage"):renderSVGImageDataWithCRengine(svg,#svg,iw,ih))
+        local content = Image:new{
+            image=image, image_disposable=true, width=iw, height=ih,
+            original_in_nightmode=true,
+        }
         return FrameContainer:new{
             width = w, height = h, margin = 0, padding = 0,
-            bordersize = border, color = Style.COLOR.text_primary,
+            bordersize = 0,
             background = Style.COLOR.surface, content,
         }
     end
@@ -199,7 +135,11 @@ local function install()
 
     local original_build = Placeholder.build
     Placeholder.build = function(w, h, title, authors)
-        if isArticle(sourceFile()) then return readableCover(w, h, title, authors) end
+        if isArticle(sourceFile()) then
+            local ok, cover = pcall(landscape,w,h)
+            if ok then return cover end
+            logger.warn("Readeck landscape unavailable",cover)
+        end
         return original_build(w, h, title, authors)
     end
     Placeholder._readeck_readable_v1 = true
@@ -228,3 +168,4 @@ userpatch.registerPatchPluginFunc("simpleui", function()
 end)
 
 -- End of complete patch.
+

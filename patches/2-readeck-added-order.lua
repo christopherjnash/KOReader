@@ -115,4 +115,3 @@ function FileChooser:genItemTable(dirs, files, path, ...)
 end
 
 -- End of complete patch.
-
