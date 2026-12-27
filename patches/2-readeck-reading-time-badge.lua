@@ -1,4 +1,4 @@
--- Readeck reading-time badge for KOReader + SimpleUI, version 1.1.0.
+-- Readeck reading-time badge for KOReader + SimpleUI, version 1.6.2.
 -- SPDX-License-Identifier: MIT
 --
 -- INSTALL: Copy this file into koreader/patches/ and restart KOReader.
@@ -9,16 +9,14 @@
 -- Source APIs checked against KOReader v2026.07.1, SimpleUI 3.0.1 and the
 -- iceyear/readeck.koplugin v0.1.1 metadata format (2026-10-30).
 --
--- Scope: Library/History/Collections mosaic covers, plus SimpleUI book-grid
--- modules (Recent Books, New Books, TBR, etc.). SimpleUI's circular progress
--- overlay mode bypasses all grid corner badges; choose Bar, Text, Badge or
--- None for those modules instead. Detailed lists, Currently Reading and
--- Cover Deck use other renderers and are not changed by this patch.
+-- Library, History and Collections mosaic badges remain available.
+-- SimpleUI home grids are disabled by default. The list and sleep screen
+-- continue to use the shared reading-time estimate.
 --
 -- Optional appearance settings:
 local BADGE_COLOR = "light" -- "gray", "dark", "light", "accent", "secondary"
 local BADGE_SCALE = 1.0    -- multiplies SimpleUI's badge-size setting
-local HOME_GRID_BADGES = true
+local HOME_GRID_BADGES = false
 
 local userpatch = require("userpatch")
 local DocSettings = require("docsettings")

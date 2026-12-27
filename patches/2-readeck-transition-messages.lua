@@ -1,4 +1,4 @@
--- KOReader + SimpleUI v3.1: brief document transitions, v1.5.1
+-- KOReader + SimpleUI v3.1: brief document transitions, v1.6.2
 local logger = require("logger")
 local function article(file)
     if type(file) ~= "string" or not file:lower():match("%.epub$") then return false end
@@ -29,7 +29,7 @@ local function install(plugin)
             if seamless or mgr._simpleui_reload_in_progress then
                 return open(self,file,provider,seamless,...)
             end
-            local title = article(file) and "Opening article" or "Opening book"
+            local title = article(file) and "Opening article..." or "Opening book..."
             local own,new = rawget(Message,"new"),Message.new
             local used = false
             Message.new = function(cls,opts,...)
@@ -46,34 +46,39 @@ local function install(plugin)
         end
         Reader._readeck_notice = true
     end
-    if plugin._readeck_notice_close or type(plugin.onCloseDocument) ~= "function" then return end
-    local notify = require("infra/sui_core").Notify
+    if Reader._readeck_close_v162 or type(Reader.onClose) ~= "function" then return end
     local settings = require("infra/sui_store")
-    local closing = require("infra/sui_i18n").translate("Closing book…")
-    local close = plugin.onCloseDocument
-    function plugin:onCloseDocument(...)
-        if self._suppress_closing_notice or self._simpleui_suspended then return close(self,...) end
-        local history = package.loaded.readhistory
-        local file = self.ui and self.ui.document and self.ui.document.file
-            or history and history.hist and history.hist[1] and history.hist[1].file
-            or G_reader_settings:readSetting("lastfile")
-        local text = article(file) and "Closing article" or "Closing book"
-        local sticky,read = notify.sticky,settings.readSetting
-        local ownSticky,ownRead = rawget(notify,"sticky"),rawget(settings,"readSetting")
-        notify.sticky = function(msg,...)
-            return sticky(msg==closing and text or msg,...)
+    local close = Reader.onClose
+    local function showNotice(file)
+        local text = article(file) and "Closing article..." or "Closing book..."
+        local notice = Message:new{text=text, timeout=0.7, honor_silent_mode=false}
+        mgr:show(notice)
+        mgr:forceRePaint()
+    end
+    function Reader:onClose(...)
+        local file = self.document and self.document.file
+        if not file or self.tearing_down or mgr._simpleui_reload_in_progress then
+            return close(self,...)
         end
-        -- Request a notice even when SimpleUI normally shows only a cover.
+        -- Paint before document serialization. Keep this widget independent
+        -- of SimpleUI's zero-timeout notice and its home-screen cleanup.
+        local shown, err = pcall(showNotice,file)
+        if not shown then
+            logger.warn("Readeck close notice unavailable",err)
+            return close(self,...)
+        end
+        -- Suppress only the duplicate SimpleUI notice during this close.
+        local own,read = rawget(settings,"readSetting"),settings.readSetting
         settings.readSetting = function(obj,key,...)
-            if key=="simpleui_hs_closing_notice_mode" then return "always" end
+            if key=="simpleui_hs_closing_notice_mode" then return "never" end
             return read(obj,key,...)
         end
         local ok,result = pcall(close,self,...)
-        notify.sticky,settings.readSetting = ownSticky,ownRead
+        settings.readSetting = own
         if not ok then error(result,0) end
         return result
     end
-    plugin._readeck_notice_close = true
+    Reader._readeck_close_v162 = true
 end
 require("userpatch").registerPatchPluginFunc("simpleui",function(plugin)
     local ok,err=pcall(install,plugin)

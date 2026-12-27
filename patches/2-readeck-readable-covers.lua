@@ -1,4 +1,4 @@
--- Readeck landscape covers v1.6.0 | KOReader user patch
+-- Readeck landscape covers v1.7.1 | KOReader user patch
 -- Install in koreader/patches/, then restart KOReader. Requires SimpleUI.
 -- Replaces generated text covers only: real/custom image covers stay intact.
 
@@ -73,12 +73,65 @@ local function install()
     if not found then Shared = require("modules/sui_module_books_shared") end
     local floor, max = math.floor, math.max
 
-    local function landscape(w,h)
+    -- SimpleUI builds the row first, then may refresh its cover slots later.
+    -- Scope headline rendering to these calls, never to a book or cover size.
+    local recent = false
+    local function scoped(enabled, fn, ...)
+        local previous = recent
+        recent = enabled
+        local result = pack(pcall(fn,...))
+        recent = previous
+        if not result[1] then error(result[2],0) end
+        return unpack(result,2,result.n)
+    end
+    local available, Grid = pcall(require,"engines/sui_book_grid")
+    if available and type(Grid.build)=="function" then
+        local build,refresh = Grid.build,Grid.updateCovers
+        Grid.build = function(w,ctx,opts,...)
+            local enabled = opts and opts.id=="recent"
+            local widget = scoped(enabled,build,w,ctx,opts,...)
+            if widget then widget._readeck_recent = enabled end
+            return widget
+        end
+        if refresh then
+            Grid.updateCovers = function(widget,...)
+                return scoped(widget and widget._readeck_recent,refresh,widget,...)
+            end
+        end
+    end
+
+    local function headline(text,iw,ih)
+        local Text = require("ui/widget/textboxwidget")
+        local Font = require("ui/font")
+        local Screen = require("device").screen
+        local width,cap = floor(iw*.91),floor(ih*.665)
+        local unit = Screen:scaleBySize(100)/100
+        local hi = math.min(26,max(10,floor(iw*.107/unit+.5)))
+        local lo = math.min(hi,max(10,floor(hi*.80)))
+        for size=hi,lo,-1 do
+            local box=Text:new{
+                text=text,face=Font:getFace("cfont",size),bold=true,
+                width=width,alignment="center",alpha=true,
+                fgcolor=Style.COLOR.text_primary,height=size==lo and cap or nil,
+                height_adjust=size==lo,height_overflow_show_ellipsis=size==lo,
+            }
+            local h=box:getSize().h
+            if h<=cap or size==lo then
+                box.overlap_offset={floor((iw-width)/2),floor(ih*.382-h/2)}
+                return box
+            end
+            box:free(true)
+        end
+    end
+
+    local function landscape(w,h,title)
         local border = Style.BADGE_BORDER_SZ or 1
         local iw,ih = max(1,floor(w-2*border)),max(1,floor(h-2*border))
         local H = floor(1000*ih/iw+.5)
         -- Keep the ribbon square. Scale only the hills to fit the bottom 36%.
         local scale = math.min(1.85,H/790)
+        local center = .336
+        local hill = title and .755 or .64
         local svg = string.format([=[<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 1000 %d">
 <rect width="1000" height="%d" fill="white"/>
 <g transform="translate(%d %d) scale(%.5f)">%s</g>
@@ -88,12 +141,21 @@ local function install()
 <path fill="#858585" d="M0 216 Q180 112 384 177 T730 182 Q890 108 1000 131V420H0Z"/>
 <path fill="#515151" d="M0 228 Q211 313 500 230 T1000 246V420H0Z"/>
 <path fill="#202020" d="M0 358 Q215 227 460 319 T1000 256V420H0Z"/>
-</g></svg>]=],iw,ih,H,H,floor(500-125*scale),floor(H*.336-121*scale),scale,mark,floor(H*.64),(H*.36+2)/420)
+</g></svg>]=],iw,ih,H,H,floor(500-125*scale),floor(H*center-121*scale),scale,title and "" or mark,floor(H*hill),(H*(1-hill)+2)/420)
         local image = assert(require("ui/renderimage"):renderSVGImageDataWithCRengine(svg,#svg,iw,ih))
         local content = Image:new{
             image=image, image_disposable=true, width=iw, height=ih,
             original_in_nightmode=false,
         }
+        if title then
+            local Overlay = require("ui/widget/overlapgroup")
+            local Geom = require("ui/geometry")
+            content.overlap_offset={0,0}
+            content=Overlay:new{
+                dimen=Geom:new{w=iw,h=ih},allow_mirroring=false,
+                content,headline(title,iw,ih),
+            }
+        end
         return FrameContainer:new{
             width = w, height = h, margin = 0, padding = 0,
             bordersize = border, color = Style.COLOR.text_primary,
@@ -135,8 +197,14 @@ local function install()
 
     local original_build = Placeholder.build
     Placeholder.build = function(w, h, title, authors)
-        if isArticle(sourceFile()) then
-            local ok, cover = pcall(landscape,w,h)
+        local file = sourceFile()
+        if isArticle(file) then
+            local label
+            if recent then
+                label = type(title)=="string" and title:gsub("%s+"," "):match("^%s*(.-)%s*$") or ""
+                if label=="" then label=file:match("([^/]+)%.[^.]+$") end
+            end
+            local ok, cover = pcall(landscape,w,h,label)
             if ok then return cover end
             logger.warn("Readeck landscape unavailable",cover)
         end
